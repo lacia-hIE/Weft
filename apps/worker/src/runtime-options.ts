@@ -195,7 +195,7 @@ export async function sessionRuntime(env: Env, storage: DurableObjectStorage, sc
           }, syncProcesses: epoch => stub.syncProcesses(workspace, true, epoch)}, cwd);
           await choice.reconcile();
         }
-        if (presentation) await mountNativeAttachments(ctx, {storage, scope: workspace, sessionId: scope.sessionId, transport: env.WORKSPACES.getByName(workspaceAddress(workspace)), ...(env.IMAGES ? {images: env.IMAGES} : {})});
+        if (presentation) await mountNativeAttachments(ctx, {storage, scope: workspace, sessionId: scope.sessionId, getTransport: () => env.WORKSPACES.getByName(workspaceAddress(workspace)), ...(env.IMAGES ? {images: env.IMAGES} : {})});
         if (presentation) await mountSessionExport(ctx);
         if (presentation) {
           await ctx.plugin(WorkspaceServices, {scope: workspace, transport: env.WORKSPACES.getByName(workspaceAddress(workspace)), resolve: async (id: string) => {

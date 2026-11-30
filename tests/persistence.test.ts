@@ -3,8 +3,11 @@ import { resolve } from 'node:path';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
+import {createHash} from 'node:crypto';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { applyConfigMigrations, createRuntime, send, type EventRecord, type SessionResponse } from './helpers/miniflare.ts';
+import {DATA_LAYOUT_VERSION} from '../packages/tenant/src/layout.ts';
+import type {WorkspaceDO} from './fixtures/contracts-worker.ts';
 
 async function contractsRuntime(persist?: string): Promise<Miniflare> {
   const options = convertV4MiniflareOptions({
@@ -91,6 +94,8 @@ test('attachment streaming cleans interruptions, bounds staging and rolls back p
     assert.equal(value.cancelled, true);
     assert.equal(value.stagingLimit, 400);
     assert.deepEqual(value.verified, [0, 255, 1, 2]);
+    assert.equal(value.retryCalls, 2);
+    assert.equal(value.retryIntegrity, true);
     assert.equal(value.largeBytes, 34 * 1024 * 1024);
     assert.equal(value.largeIntegrity, true);
     assert.equal(value.uploadCalls, 1);
@@ -104,6 +109,41 @@ test('attachment streaming cleans interruptions, bounds staging and rolls back p
     assert.equal(value.immutable, 'FS_PERMISSION_DENIED');
     assert.equal(value.revision, 1);
   } finally {await runtime.dispose();}
+});
+
+test('a restarted workspace releases abandoned staging slots', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'weft-abandoned-uploads-'));
+  let runtime = await contractsRuntime(directory);
+  try {
+    const scope = {tenantId: 'alpha', workspaceId: 'restart-attachment'};
+    const name = JSON.stringify([DATA_LAYOUT_VERSION, 'workspace', scope.tenantId, 'default', scope.workspaceId]);
+    let namespace = await runtime.getDurableObjectNamespace('WORKSPACES', 'contracts');
+    const workspace = () => namespace.get(namespace.idFromName(name)) as unknown as DurableObjectStub<WorkspaceDO>;
+    const begin = (name?: string) => workspace().attachment(scope, {type: 'begin', sessionId: 'owner', ...(name ? {name} : {})});
+    const data = new TextEncoder().encode('published');
+    const {value: {uploadId}} = await (await begin('published.bin')).json() as {value: {uploadId: string}};
+    const appended = await workspace().attachment(scope, {type: 'append', sessionId: 'owner', uploadId, offset: 0, data});
+    assert.ok(appended.ok);
+    await appended.json();
+    const committed = await workspace().attachment(scope, {type: 'commit', sessionId: 'owner', uploadId, sha256: createHash('sha256').update(data).digest('hex')});
+    assert.ok(committed.ok);
+    const {value: published} = await committed.json() as {value: Parameters<WorkspaceDO['readAttachment']>[1]};
+    for (let i = 0; i < 16; i++) {
+      const pending = await begin();
+      assert.ok(pending.ok);
+      await pending.json();
+    }
+    const limited = await begin();
+    assert.equal(limited.status, 400);
+    await limited.json();
+    await runtime.dispose();
+    runtime = await contractsRuntime(directory);
+    namespace = await runtime.getDurableObjectNamespace('WORKSPACES', 'contracts');
+    assert.equal(await (await workspace().attachment(scope, {type: 'read', ref: published, offset: 0})).text(), 'published');
+    const available = await begin();
+    assert.ok(available.ok);
+    await available.json();
+  } finally {await runtime.dispose(); await rm(directory, {recursive: true, force: true});}
 });
 
 test('native plugin context remains parked in the durable Inbox across workerd restart and is consumed by the next prompt', {timeout: 60_000}, async () => {

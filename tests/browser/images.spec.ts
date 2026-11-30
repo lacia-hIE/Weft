@@ -1,8 +1,9 @@
 import {test, expect} from '@playwright/test';
 import {compose} from './compose.ts';
 import {imageFixtures} from '../helpers/images.ts';
+import {interruptedUploadDetails} from '../../packages/native-attachments/src/upload-retry.ts';
 
-test('the original composer admits an image and reloads its authorized native gallery and lightbox', async ({page, request}) => {
+test('the composer retries an interrupted image upload and reloads its native gallery and lightbox', async ({page, request}) => {
   const me = await (await request.get('/v1/me')).json() as {tenantId: string};
   const id = 'images-' + crypto.randomUUID().slice(0, 8);
   expect((await request.post(`/v1/tenants/${me.tenantId}/environments`, {data: {id, name: id}})).status()).toBe(201);
@@ -13,10 +14,19 @@ test('the original composer admits an image and reloads its authorized native ga
   await expect(page.getByRole('button', {name: 'Select model, current scripted', exact: true})).toBeVisible({timeout: 45_000});
   await compose(page, 'Inspect this red image');
   const fixture = await imageFixtures();
+  let uploads = 0;
+  await page.route(url => url.pathname.endsWith('/native/api/session/uploadFileBinary'), async route => {
+    if (++uploads === 1) {
+      await route.fulfill({json: {ok: false, error: {code: 'gateway/internal', message: 'Injected workspace disconnect', details: interruptedUploadDetails}}});
+      return;
+    }
+    await route.continue();
+  });
   await page.locator('input[type="file"]').first().setInputFiles({name: 'red-card.png', mimeType: 'image/png', buffer: fixture.png});
   await expect(page.getByRole('img', {name: 'red-card.png', exact: true})).toBeVisible();
   await page.getByRole('button', {name: 'Send message', exact: true}).click();
   await expect(page.getByText('Tenant: ' + me.tenantId, {exact: true})).toBeVisible({timeout: 45_000});
+  expect(uploads).toBe(2);
   let payload: {result: {ok: boolean; value: {attachment: {mediaType: string}}}} | undefined;
   const loaded = page.waitForResponse(async response => {
     if (!response.url().endsWith('/native/api/session/attachment')) return false;

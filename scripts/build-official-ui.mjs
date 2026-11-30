@@ -5,6 +5,7 @@ import { resolve, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import {modelsSettingsPlatform} from "./models-settings-platform.mjs";
 import {pluginInventoryPlatform} from "./plugin-inventory-platform.mjs";
+import {nativeAttachmentBrowserPlatform} from "./native-attachments-platform.mjs";
 import { officialUiRoster } from "./official-ui-roster.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -81,6 +82,7 @@ for (const row of roster) {
       plugins: [
         modelsSettingsPlatform,
         pluginInventoryPlatform,
+        nativeAttachmentBrowserPlatform,
         {
           name: "weft-generated-official-remotes",
           resolveId: {

@@ -18,6 +18,7 @@ import { id } from '../../../packages/control-plane/src/contracts.ts';
 import {supportsAgentRuntime} from '../../../packages/harness-runtime/src/revision.ts';
 import { serveUi } from './ui-http.ts';
 import { WorkspaceDO } from '../../../packages/workspace/src/object.ts';
+import {retryInterruptedUpload} from '../../../packages/native-attachments/src/upload-retry.ts';
 import {createNativeFileHost, type NativeFileEndpoint} from '../../../packages/native-files/src/index.ts';
 import {AttachmentError, type ImageAttachmentRef} from '@deepseek-ai/dsh-attachment';
 import uploadRemote from '../../../.generated/official-remotes/packages/client/file-upload/typert.remote-client.js';
@@ -243,8 +244,8 @@ export class SessionDO extends DurableObject<Env> {
     const config = this.ctx.storage.sql.exec<{workspace_id: string}>('SELECT workspace_id FROM weft_session_config WHERE id=1 AND presentation=1').toArray()[0];
     if (config && this.ownerScope) {
       const scope = {tenantId: this.ownerScope.tenantId, environmentId: this.ownerScope.environmentId ?? 'default', workspaceId: config.workspace_id};
-      const transport = this.env.WORKSPACES.getByName(workspaceAddress(scope));
-      await reader.configureWorkspace({scope, transport, attachmentTransport: transport, sessionId: this.ownerScope.sessionId, cwd: this.nativeCwd(this.ownerScope.sessionId), ...(this.env.IMAGES ? {images: this.env.IMAGES} : {})});
+      const getWorkspace = () => this.env.WORKSPACES.getByName(workspaceAddress(scope));
+      await reader.configureWorkspace({scope, transport: getWorkspace(), getAttachmentTransport: getWorkspace, sessionId: this.ownerScope.sessionId, cwd: this.nativeCwd(this.ownerScope.sessionId), ...(this.env.IMAGES ? {images: this.env.IMAGES} : {})});
     }
     return reader;
   }
@@ -780,7 +781,7 @@ export class SessionDO extends DurableObject<Env> {
     if (!(data instanceof Uint8Array) || data.byteLength > 10 * 1024 * 1024) throw new Error('IM attachment exceeds 10 MiB');
     const host = await this.getNativeHost(scope);
     const source = () => (async function* () {yield data;})();
-    const file = await host.ctx.fileUploads.uploadStream({sessionId: host.agent.id, name: options.name, data: source()});
+    const file = await retryInterruptedUpload(() => host.ctx.fileUploads.uploadStream({sessionId: host.agent.id, name: options.name, data: source()}));
     let image, imageError;
     if (options.image) {
       try {

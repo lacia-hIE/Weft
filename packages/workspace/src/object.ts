@@ -22,6 +22,7 @@ import {sessionAddress} from '../../tenant/src/index.ts';
 import { fsStatus, workspaceAddress, workspaceScopeSchema, workspaceOperationSchema, workspacePath, type WorkspaceScope, type WorkspaceOperation } from './protocol.ts';
 import {AttachmentError, type FileAttachmentRef} from '@deepseek-ai/dsh-attachment';
 import {attachmentOperationSchema, ATTACHMENT_ROOT, UPLOAD_CHUNK_BYTES} from '../../native-attachments/src/storage.ts';
+import {isRetryableWorkspaceFailure} from '../../native-attachments/src/upload-retry.ts';
 import type {ImageVariantRecord} from '../../native-attachments/src/image-variants.ts';
 import {storedFilePath} from '../../../.generated/official-file-reference.ts';
 import {LifecycleGate,guardLifecycle} from '../../environment-storage/src/lifecycle.ts';
@@ -105,6 +106,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       for (const change of changes) this.invalidate(change.path);
     }, () => [...this.sandboxes.values()]);
     this.files = new WorkspaceStore(ctx.storage, shell ? {backends, observer} : undefined);
+    this.files.attachments.discardInterruptedUploads();
     this.javascriptTasks = new WorkspaceJavaScript(ctx.storage, observedLoader(env.LOADER, ctx, () => observationScope(this.observationOwner ?? {}, 'workspace-javascript', {resourceId: ctx.id.toString()})), observer, () => ctx.storage.setAlarm(Date.now() + 30000));
     this.documents = new WorkerDocuments(env.AI, new SQLiteDocumentCache(ctx.storage.sql));
     lifecycle.finishBoot();
@@ -451,6 +453,7 @@ export class WorkspaceDO extends DurableObject<Env> {
       this.invalidate(storedFilePath(ATTACHMENT_ROOT, ref));
       return Response.json({value: ref}, {headers: {'cache-control': 'private, no-store'}});
     } catch (error) {
+      if (isRetryableWorkspaceFailure(error)) throw error;
       const failure = error instanceof AttachmentError ? error : new AttachmentError('Attachment stream failed.', 'ATTACHMENT_WRITE_FAILED');
       return Response.json({error: failure.message, code: failure.code}, {status: failure.code === 'ATTACHMENT_NOT_FOUND' ? 404 : 400});
     } finally {

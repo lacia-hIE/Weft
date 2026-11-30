@@ -26,7 +26,7 @@ export default {
     if (request.method !== 'POST') return new Response('Native image validation');
     const url = new URL(request.url);
     const scope = {tenantId: 'image-validation', environmentId: url.searchParams.get('environment') ?? 'one', workspaceId: 'default'};
-    const transport = env.WORKSPACES.getByName(workspaceAddress(scope));
+    const getTransport = () => env.WORKSPACES.getByName(workspaceAddress(scope));
     const ctx = new Context();
     let codecCalls = 0;
     const images = {
@@ -34,7 +34,7 @@ export default {
       input: (...args: Parameters<ImagesBinding['input']>) => {codecCalls++; return env.IMAGES.input(...args);},
     };
     try {
-      await ctx.plugin(ComputerAttachmentStore, {scope, sessionId: 'images', transport, ...(url.searchParams.get('codec') === 'off' ? {} : {images})});
+      await ctx.plugin(ComputerAttachmentStore, {scope, sessionId: 'images', getTransport, ...(url.searchParams.get('codec') === 'off' ? {} : {images})});
       const mode = url.searchParams.get('mode') ?? 'normalize';
       if (mode === 'binding-info') return Response.json({info: await env.IMAGES.info(request.body!)});
       if (mode === 'normalize') {
@@ -43,7 +43,7 @@ export default {
         return Response.json({ref, data: Buffer.from(stored.data).toString('base64'), path: ctx.attachments.imageHostPath(ref), codecCalls});
       }
       const input = await request.json() as {ref: ImageAttachmentRef; target: ImageRequestTarget};
-      if (mode === 'corrupt') {await transport.corrupt(scope, input.ref); return Response.json({corrupted: true});}
+      if (mode === 'corrupt') {await getTransport().corrupt(scope, input.ref); return Response.json({corrupted: true});}
       if (mode === 'read') {
         const stored = await ctx.attachments.readImage(input.ref);
         return Response.json({ref: stored.ref, data: Buffer.from(stored.data).toString('base64'), codecCalls});

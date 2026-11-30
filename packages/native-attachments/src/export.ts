@@ -38,7 +38,7 @@ export function attachmentGroups(events: readonly SessionEvent[]): Reference[][]
   }).filter(refs => refs.length);
 }
 
-export function mountAttachmentExport(ctx: Context, config: {scope: WorkspaceScope; transport: AttachmentExportTransport}): void {
+export function mountAttachmentExport(ctx: Context, config: {scope: WorkspaceScope; getTransport: () => AttachmentExportTransport}): void {
   ctx.tools.register(defineTool({
     name: 'export_attachment',
     description: 'Copy an attachment referenced by this Session into a normal workspace file so shell, Python and image libraries can read its bytes. The private .weft directory cannot be read from the shell. Source may be an attachment ID or the exact attachment host path; omit it to select the single attachment in the latest attachment-bearing message (prefers original file over its normalized image). File bytes are preserved exactly; image-only references export the stored normalized WebP, not an unavailable original. Destination must be a new file inside the writable workspace. Maximum 64 MiB.',
@@ -60,7 +60,7 @@ export function mountAttachmentExport(ctx: Context, config: {scope: WorkspaceSco
       const cwd = agent.session.header.cwd ?? policy.workspaceRoot;
       const destination = workspacePath(posix.resolve(cwd, args.destination));
       const file: FileAttachmentRef = selected.type === 'file' ? selected.attachment : {attachmentId: selected.attachment.attachmentId, name: 'image.webp', bytes: selected.attachment.bytes};
-      const response = await config.transport.exportAttachment(config.scope, file, destination, {mode: policy.mode, root: policy.workspaceRoot});
+      const response = await config.getTransport().exportAttachment(config.scope, file, destination, {mode: policy.mode, root: policy.workspaceRoot});
       const result = await response.json() as {value?: {path: string; bytes: number; attachmentId: string; version: string}; error?: string};
       exec.signal.throwIfAborted();
       if (!response.ok || !result.value) throw new Error(result.error ?? 'Attachment export failed.');

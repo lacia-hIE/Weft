@@ -31,6 +31,17 @@ export class ComputerAttachmentFiles {
     return row;
   }
   private exists(path: string): boolean {try {this.fs.statSync(path); return true;} catch (error) {if ((error as {code?: string}).code === 'ENOENT') return false; throw error;}}
+  /** WorkspaceDO has no active uploads when a new instance starts. */
+  discardInterruptedUploads(): void {
+    this.storage.transactionSync(() => {
+      for (const {id} of this.storage.sql.exec<{id: string}>('SELECT id FROM weft_attachment_uploads').toArray()) this.removeStaging(id);
+    });
+  }
+  private removeStaging(id: string): void {
+    const path = STAGING+'/'+id;
+    if (this.exists(path)) this.fs.unlinkSync(path);
+    this.storage.sql.exec('DELETE FROM weft_attachment_uploads WHERE id=?', id);
+  }
   private hash(path: string): string {
     const hash = createHash('sha256');
     for (let offset = 0;; offset += UPLOAD_CHUNK_BYTES) {
@@ -42,10 +53,7 @@ export class ComputerAttachmentFiles {
   execute(operation: AttachmentOperation): unknown {
     return this.storage.transactionSync(() => {
       if (operation.type === 'begin') {
-        for (const row of this.storage.sql.exec<Row>('SELECT * FROM weft_attachment_uploads WHERE updated_at<?', Date.now() - 86_400_000).toArray()) {
-          if (this.exists(STAGING+'/'+row.id)) this.fs.unlinkSync(STAGING+'/'+row.id);
-          this.storage.sql.exec('DELETE FROM weft_attachment_uploads WHERE id=?', row.id);
-        }
+        for (const {id} of this.storage.sql.exec<{id: string}>('SELECT id FROM weft_attachment_uploads WHERE updated_at<?', Date.now() - 86_400_000).toArray()) this.removeStaging(id);
         if (this.storage.sql.exec<{count: number}>('SELECT COUNT(*) AS count FROM weft_attachment_uploads').one().count >= 16) throw new AttachmentError('Too many unfinished uploads in this workspace.', 'ATTACHMENT_WRITE_FAILED');
         this.fs.mkdirSync(STAGING, {recursive: true});
         const id = randomUUID();
@@ -69,8 +77,7 @@ export class ComputerAttachmentFiles {
         return null;
       }
       if (operation.type === 'abort') {
-        this.fs.unlinkSync(stage);
-        this.storage.sql.exec('DELETE FROM weft_attachment_uploads WHERE id=?', row.id);
+        this.removeStaging(row.id);
         return null;
       }
       const sha256 = this.hash(stage);

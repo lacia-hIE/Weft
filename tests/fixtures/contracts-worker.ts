@@ -119,14 +119,26 @@ export class ContractsDO extends DurableObject<Env> {
     const wrong = await stub.uploadAttachment({...scope, tenantId: 'beta'}, 'owner', undefined, new ReadableStream({type: 'bytes', start(controller) {controller.close();}}));
     const ctx = new Context();
     let interrupted = 0;
-    let uploadCalls = 0, readCalls = 0;
-    const transport = {
-      imageVariant: (...args: Parameters<typeof stub.imageVariant>) => stub.imageVariant(...args),
-      uploadAttachment: async (...args: Parameters<typeof stub.uploadAttachment>) => {uploadCalls++; return await stub.uploadAttachment(...args);},
-      readAttachment: async (...args: Parameters<typeof stub.readAttachment>) => {readCalls++; return await stub.readAttachment(...args);},
+    let uploadCalls = 0, readCalls = 0, disconnected = false;
+    const getTransport = () => {
+      const current = this.env.WORKSPACES.getByName(workspaceAddress(scope));
+      return {
+        imageVariant: (...args: Parameters<typeof current.imageVariant>) => current.imageVariant(...args),
+        async uploadAttachment(...args: Parameters<typeof current.uploadAttachment>) {
+          uploadCalls++;
+          const response = await current.uploadAttachment(...args);
+          if (args[2] === 'retry.bin' && !disconnected) {
+            disconnected = true;
+            await response.body?.cancel();
+            throw new Error('Connection closed: this Durable Object instance is no longer active. Reconnect or retry the request.');
+          }
+          return response;
+        },
+        readAttachment: (...args: Parameters<typeof current.readAttachment>) => {readCalls++; return current.readAttachment(...args);},
+      };
     };
     try {
-      await ctx.plugin(ComputerAttachmentStore, {scope, sessionId: 'owner', transport});
+      await ctx.plugin(ComputerAttachmentStore, {scope, sessionId: 'owner', getTransport});
       for (let i = 0; i < 16; i++) {
         try {
           await ctx.attachments.saveFileStream({data: (async function* () {yield new Uint8Array(65_536); while (await stub.stagedBytes() < 65_536) await new Promise(resolve => setTimeout(resolve, 1)); throw new Error('injected upload interruption');})()});
@@ -152,6 +164,9 @@ export class ContractsDO extends DurableObject<Env> {
       const successful = await ctx.attachments.saveFile({name: 'good.bin', data: new Uint8Array([0, 255, 1, 2])});
       const verified: number[] = [];
       for await (const chunk of ctx.attachments.readFileStream(successful)) verified.push(...chunk);
+      const beforeRetry = uploadCalls;
+      const retried = await ctx.attachments.saveFile({name: 'retry.bin', data: new Uint8Array([0, 255, 1, 2])});
+      const retryCalls = uploadCalls - beforeRetry;
       uploadCalls = 0; readCalls = 0;
       const expected = createHash('sha256');
       const large = await ctx.attachments.saveFileStream({name: 'large.bin', data: (async function* () {
@@ -186,7 +201,7 @@ export class ContractsDO extends DurableObject<Env> {
       const path = storedFilePath(ATTACHMENT_ROOT, ref);
       const immutable = code(() => files.execute({type: 'write', path, content: 'tampered'}));
       const revision = this.ctx.storage.sql.exec<{revision: number}>('SELECT revision FROM weft_workspace_state WHERE id=1').one().revision;
-      return {wrongScope: wrong.status, interrupted, cancelled, stagingLimit: bounded.status, verified, largeBytes, largeIntegrity, uploadCalls, readCalls, foreign, order, corrupt, publication, afterRollback, stagedAfterRollback, immutable, revision};
+      return {wrongScope: wrong.status, interrupted, cancelled, stagingLimit: bounded.status, verified, retryCalls, retryIntegrity: retried.attachmentId === successful.attachmentId, largeBytes, largeIntegrity, uploadCalls, readCalls, foreign, order, corrupt, publication, afterRollback, stagedAfterRollback, immutable, revision};
     } finally {await ctx.fiber.dispose();}
   }
 

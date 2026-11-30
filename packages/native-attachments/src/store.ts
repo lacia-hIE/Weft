@@ -1,12 +1,14 @@
 import {createHash} from 'node:crypto';
 import type {Context} from '@deepseek-ai/cordis';
 import AttachmentStore, {AttachmentError, type AttachmentErrorCode, type FileAttachmentRef, type SaveFileAttachment, type SaveFileStreamAttachment, type ImageAttachmentRef, type SaveImageAttachment, type StoredImageAttachment, type ImageRequestTarget, type RequestImageAttachment, type AttachmentAdmissionPart, type AdmittedPromptContentPart, type ImageAttachmentLimits} from '@deepseek-ai/dsh-attachment';
+import {RemoteError} from '@deepseek-ai/dsh-typert-protocol';
 import type {WorkspaceScope} from '../../workspace/src/protocol.ts';
 import {ATTACHMENT_ROOT, UPLOAD_CHUNK_BYTES} from './protocol.ts';
 import type {ImageCodecBinding} from './image-codec.ts';
 import {ComputerImageAttachments} from './image-store.ts';
 import {IMAGE_LIMITS} from './image-policy.ts';
 import {checkedImageVariant, type ImageVariantRecord} from './image-variants.ts';
+import {interruptedUploadDetails, isRetryableWorkspaceFailure, retryInterruptedUpload} from './upload-retry.ts';
 import {storedFilePath} from '../../../.generated/official-file-reference.ts';
 
 export interface AttachmentTransport {
@@ -14,7 +16,7 @@ export interface AttachmentTransport {
   readAttachment(scope: WorkspaceScope, ref: FileAttachmentRef): Promise<Response>;
   imageVariant(scope: WorkspaceScope, key: string, record?: ImageVariantRecord): Promise<Response>;
 }
-interface Config {scope: WorkspaceScope; sessionId: string; transport: AttachmentTransport; images?: ImageCodecBinding}
+interface Config {scope: WorkspaceScope; sessionId: string; getTransport: () => AttachmentTransport; images?: ImageCodecBinding}
 export const fileOnlyImageLimits = Object.freeze({maxImageBytes: 20 * 1024 * 1024, maxImagesPerMessage: 20, maxMessageImageBytes: 50 * 1024 * 1024, maxImagePixels: 40_000_000, maxImageDimension: 16_384, mediaTypes: []});
 
 /** Native AttachmentStore backed by immutable Computer files, with chunk backpressure. */
@@ -25,7 +27,7 @@ export class ComputerAttachmentStore extends AttachmentStore {
     super(ctx);
     this.imageLimits = config.images ? IMAGE_LIMITS : fileOnlyImageLimits;
     this.images = new ComputerImageAttachments(this, config.images, async (key, record) => {
-      const response = await this.checked(await config.transport.imageVariant(config.scope, key, record));
+      const response = await this.checked(await config.getTransport().imageVariant(config.scope, key, record));
       const {value} = await response.json() as {value: unknown};
       return value === null ? null : checkedImageVariant(value);
     });
@@ -53,7 +55,7 @@ export class ComputerAttachmentStore extends AttachmentStore {
     return response;
   }
   override saveFile(input: SaveFileAttachment): Promise<FileAttachmentRef> {
-    return this.saveFileStream({data: (async function* () {yield input.data;})(), ...(input.name === undefined ? {} : {name: input.name})});
+    return retryInterruptedUpload(() => this.saveFileStream({data: (async function* () {yield input.data;})(), ...(input.name === undefined ? {} : {name: input.name})}));
   }
   override async saveFileStream(input: SaveFileStreamAttachment): Promise<FileAttachmentRef> {
     input.signal?.throwIfAborted();
@@ -86,13 +88,20 @@ export class ComputerAttachmentStore extends AttachmentStore {
     }, {highWaterMark: 0});
     try {
       input.signal?.throwIfAborted();
-      const response = await this.config.transport.uploadAttachment(this.config.scope, this.config.sessionId, input.name, body);
+      const response = await this.config.getTransport().uploadAttachment(this.config.scope, this.config.sessionId, input.name, body);
       if (sourceFailure) throw sourceFailure;
       const {value} = await (await this.checked(response)).json() as {value: FileAttachmentRef};
       if (!finished || value.bytes !== bytes || value.attachmentId !== 'sha256:' + hash.digest('hex')) throw new AttachmentError('Uploaded file failed integrity verification.', 'ATTACHMENT_CORRUPT');
       input.signal?.throwIfAborted();
       return value;
-    } catch (error) {input.signal?.throwIfAborted(); throw sourceFailure ?? error;}
+    } catch (error) {
+      input.signal?.throwIfAborted();
+      if (sourceFailure !== undefined) throw sourceFailure;
+      if (isRetryableWorkspaceFailure(error)) {
+        throw new RemoteError('gateway/internal', 'Workspace connection closed while saving the attachment. Retry the upload.', interruptedUploadDetails, {cause: error});
+      }
+      throw error;
+    }
     finally {
       input.signal?.removeEventListener('abort', onAbort);
       abort.abort();
@@ -102,7 +111,7 @@ export class ComputerAttachmentStore extends AttachmentStore {
   override fileHostPath(ref: FileAttachmentRef): string {return storedFilePath(ATTACHMENT_ROOT, ref);}
   override async *readFileStream(ref: FileAttachmentRef, signal?: AbortSignal): AsyncIterable<Uint8Array> {
     this.fileHostPath(ref); signal?.throwIfAborted();
-    const response = await this.checked(await this.config.transport.readAttachment(this.config.scope, ref));
+    const response = await this.checked(await this.config.getTransport().readAttachment(this.config.scope, ref));
     if (!response.body) throw new AttachmentError('Stored file has no body.', 'ATTACHMENT_READ_FAILED');
     const reader = response.body.getReader();
     const onAbort = () => {void reader.cancel(signal?.reason).catch(() => {});};

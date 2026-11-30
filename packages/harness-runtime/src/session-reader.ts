@@ -102,12 +102,12 @@ export async function createSessionReader(storage: DurableObjectStorage, promote
       ctx, history,
       /** Projection folds owned by services this read world must not compose (they would write Sessions). */
       async registerProjections(definitions: readonly Parameters<typeof ctx.sessionProjections.register>[0][]): Promise<void> { for (const definition of definitions) await ctx.sessionProjections.register(definition); },
-      configureWorkspace(config: {scope: WorkspaceScope; transport: WorkspaceTransport; cwd: string; sessionId: string; attachmentTransport: AttachmentTransport; images?: ImagesBinding}): Promise<void> {
+      configureWorkspace(config: {scope: WorkspaceScope; transport: WorkspaceTransport; cwd: string; sessionId: string; getAttachmentTransport: () => AttachmentTransport; images?: ImagesBinding}): Promise<void> {
         return workspace ??= (async () => {
           await ctx.plugin(ComputerFileSystem, config);
           await ctx.plugin(WorkingDirectory, {defaultDirectory: config.cwd});
           await ctx.plugin(Subagents, {});
-          await ctx.plugin(ComputerAttachmentStore, {scope: config.scope, sessionId: config.sessionId, transport: config.attachmentTransport, ...(config.images ? {images: config.images} : {})});
+          await ctx.plugin(ComputerAttachmentStore, {scope: config.scope, sessionId: config.sessionId, getTransport: config.getAttachmentTransport, ...(config.images ? {images: config.images} : {})});
           await ctx.plugin(Commands);
           await ctx.plugin(AuthenticatedFetchRoutes);
           await mountSessionExport(ctx);

@@ -41,3 +41,22 @@ export const nativeAttachmentsPlatform = {
     });
   },
 };
+
+/** Keep the background carrier and its progress events for each browser attempt. */
+export const nativeAttachmentBrowserPlatform = {
+  name: 'weft-native-attachment-browser',
+  transform(source, id) {
+    if (!id.replaceAll('\\', '/').endsWith('/packages/client/file-upload/src/client/runtime.ts')) return null;
+    const post = 'const response = await this.post({\n      path: `${FILE_UPLOAD_ROUTE}?${query.toString()}`,';
+    const afterPost = '    if (response.status !== 200) {';
+    if (!source.includes(post) || !source.includes(afterPost)) throw new Error('Upstream browser upload changed; review attachment retry');
+    const retry = resolve(import.meta.dirname, '../packages/native-attachments/src/upload-retry.ts');
+    const code = source.replace(post, post.replace('const response = await this.post', 'const post = () => this.post')).replace(afterPost, [
+      '    const response = body instanceof Blob',
+      '      ? await retryInterruptedUpload(post, signal, isInterruptedUploadResponse)',
+      '      : await post()',
+      afterPost,
+    ].join('\n'));
+    return {code: `import {retryInterruptedUpload, isInterruptedUploadResponse} from ${JSON.stringify(retry)};\n${code}`, map: null};
+  },
+};

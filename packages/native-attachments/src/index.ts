@@ -14,7 +14,7 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-export async function mountNativeAttachments(ctx: Context, config: {storage: DurableObjectStorage; scope: WorkspaceScope; sessionId: string; transport: AttachmentTransport & AttachmentExportTransport; images?: ImagesBinding}): Promise<void> {
+export async function mountNativeAttachments(ctx: Context, config: {storage: DurableObjectStorage; scope: WorkspaceScope; sessionId: string; getTransport: () => AttachmentTransport & AttachmentExportTransport; images?: ImagesBinding}): Promise<void> {
   await ctx.plugin(ComputerAttachmentStore, config);
   await ctx.plugin(AuthenticatedFetchRoutes);
   ctx.provide('weftNativeUploadRegistry', new DurableUploadRegistry(config.storage, config.sessionId));
