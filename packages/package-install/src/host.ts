@@ -1,7 +1,7 @@
 import {artifactKey, artifactSchema, sha256, type Artifact, revision, type Installation, type PackageRevision, type InstallJob} from './contracts.ts';
 import {PackageRegistry} from './registry.ts';
 import {inspectPackage, resolvePackage} from './resolver.ts';
-import {namesBundledPackage} from './bundled.ts';
+import {bundledPackage, namesBundledPackage} from './bundled.ts';
 
 interface Owner {
   state: DurableObjectState; scope: {tenantId: string; environmentId?: string}; bucket: R2Bucket | undefined;
@@ -15,6 +15,7 @@ interface Owner {
 export class PackageInstaller {
   readonly registry: PackageRegistry;
   private operation: Promise<void> | undefined;
+  private bundledSync: Promise<void> | undefined;
   constructor(private readonly owner: Owner) {this.registry = new PackageRegistry(owner.state.storage);}
   private mutations: Promise<unknown> = Promise.resolve();
   private exclusive<T>(fn: () => Promise<T>): Promise<T> {
@@ -90,6 +91,74 @@ export class PackageInstaller {
     await this.operation;
   }
   async wait(id: string): Promise<InstallJob | undefined> {await this.operation; return this.registry.job(id);}
+  /**
+   * Upgrade already-installed, approved bundled packages listed by deployment config
+   * to the version shipped in this Worker, preserving previously approved permissions.
+   */
+  syncBundled(names: readonly string[]): Promise<void> {
+    if (!names.length || !this.owner.bucket) return Promise.resolve();
+    if (this.bundledSync) return this.bundledSync;
+    const work = (async () => {
+      for (const name of names) {
+        const current = this.registry.get(name);
+        const resolved = bundledPackage(name);
+        if (!current || !resolved || !current.approved || current.needsReinstall) continue;
+        if (current.version === resolved.manifest.version) continue;
+        if (this.registry.jobs().some(job => job.name === name && ['resolving', 'building'].includes(job.phase))) continue;
+        try {
+          const response = await this.owner.build(JSON.stringify({
+            name: resolved.manifest.name, version: resolved.manifest.version,
+            declaration: resolved.declaration, declarationRaw: resolved.manifest.dsh!.bundle,
+            lock: resolved.lock, packages: resolved.packages,
+          }));
+          const raw = await response.json() as {error?: string};
+          if (!response.ok) throw new Error(raw.error ?? 'Plugin build failed');
+          const artifact = artifactSchema.parse(raw);
+          if (artifact.name !== resolved.manifest.name || artifact.version !== resolved.manifest.version || JSON.stringify(artifact.lock) !== JSON.stringify(resolved.lock)) {
+            throw new Error('Build output differs from the resolved package');
+          }
+          await this.owner.validate(artifact);
+          const grants = current.permissions;
+          if ((grants.files === 'write' && artifact.permissions.files !== 'write')
+            || (grants.files !== 'none' && artifact.permissions.files === 'none')
+            || (['tools', 'timer', 'client', 'network', 'storage', 'sessions', 'credentials', 'routes', 'background', 'connections'] as const).some(key => grants[key] && !artifact.permissions[key])) {
+            throw new Error('Existing approval exceeds updated bundle capability limits');
+          }
+          if (artifact.hostScope === 'environment' && !grants.background) {
+            throw new Error('Updated plugin requires environment background permission');
+          }
+          const body = JSON.stringify(artifact), digest = await sha256(body);
+          await this.owner.bucket!.put(artifactKey(this.owner.scope, digest), body, {httpMetadata: {contentType: 'application/json'}});
+          const built: Installation = {
+            name: artifact.name, version: artifact.version, description: artifact.description,
+            digest, patch: artifact.patch, rows: artifact.rows, permissions: artifact.permissions,
+            ...(artifact.hostScope ? {hostScope: artifact.hostScope} : {}),
+            ...(artifact.configs?.length ? {configs: artifact.configs} : {}),
+            enabled: false, approved: false, installedAt: Date.now(),
+          };
+          await this.exclusive(async () => {
+            const latest = this.registry.get(name);
+            if (!latest || latest.digest !== current.digest || !latest.approved || latest.version === built.version) return;
+            const next: Installation = {
+              ...revision(built),
+              activationId: crypto.randomUUID(),
+              permissions: latest.permissions,
+              approved: true,
+              enabled: latest.enabled,
+              previous: revision(latest),
+              rollbackOnFailure: true as const,
+            };
+            await this.replace(latest, next);
+            console.info('weft.package.bundled-sync.upgraded', {name, from: latest.version, to: next.version, digest});
+          });
+        } catch (error) {
+          console.warn('weft.package.bundled-sync.failed', {name, reason: error instanceof Error ? error.message : String(error)});
+        }
+      }
+    })();
+    this.bundledSync = work;
+    return work.finally(() => {if (this.bundledSync === work) this.bundledSync = undefined;});
+  }
   private async install(job: InstallJob): Promise<void> {
     try {
       const resolved = await resolvePackage(job.resolvedSpec ?? job.spec, AbortSignal.timeout(90_000));

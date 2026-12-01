@@ -22,6 +22,7 @@ const schema = z.object({
   pluginBuilderName: name.default('weft-plugin-builder'),
   workspaceImage: registryImage.optional(),
   pluginBuilderImage: registryImage.optional(),
+  autoUpgradeBundledPackages: z.array(z.string().min(1).max(214)).optional(),
 }).strict();
 
 export type DeploymentConfig = z.infer<typeof schema>;

@@ -132,6 +132,7 @@ declare const WEFT_VALIDATION_BUILD: boolean;
 export interface HarnessEnvironment extends ModelEnvironment {
   PLUGIN_ARTIFACTS?: R2Bucket;
   PLUGIN_BUILDER?: Fetcher;
+  WEFT_AUTO_UPGRADE_BUNDLED_PACKAGES?: string;
   TENANTS: DurableObjectNamespace<TenantDO>;
   ENVIRONMENTS: DurableObjectNamespace<EnvironmentDO>;
   WORKSPACES: DurableObjectNamespace<WorkspaceDO>;
@@ -610,6 +611,8 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
   }
   private async reconcileEnvironmentPackages(scope: ControlScope): Promise<void> {
     if (this.lifecycle.mode !== 'active') return;
+    const autoUpgrade = (this.env.WEFT_AUTO_UPGRADE_BUNDLED_PACKAGES ?? '').split(',').map(value => value.trim()).filter(Boolean);
+    if (autoUpgrade.length) await this.packages(scope).syncBundled(autoUpgrade);
     await this.backgroundPackages(scope).reconcile();
     await this.schedulePackageAlarm(scope);
   }

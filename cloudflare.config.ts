@@ -47,6 +47,7 @@ export default defineConfig({
       CONFIG_DB: bindings.d1({ name: deployment.databaseName, ...(deployment.databaseId ? {id: deployment.databaseId} : {}) }),
       ACCESS_AUD: bindings.text(accessAudience),
       ACCESS_TEAM_DOMAIN: bindings.text(deployment.accessTeamDomain ?? 'local.cloudflareaccess.com'),
+      ...(deployment.autoUpgradeBundledPackages?.length ? { WEFT_AUTO_UPGRADE_BUNDLED_PACKAGES: bindings.text(deployment.autoUpgradeBundledPackages.join(',')) } : {}),
     },
     exports: {
       DynamicWorkerTail: exports.worker(),
