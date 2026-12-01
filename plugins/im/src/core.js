@@ -10,6 +10,8 @@ const DOMAIN = {name: 'im_core', version: 3, compatibleVersions: [1, 2], tables:
 const SEEN_LIMIT = 2000;
 /** A follow stream without frames is reopened, so a missed boundary cannot pin a stream forever. */
 const FOLLOW_IDLE_MS = 600_000;
+/** Stop retrying broken or deleted sessions so they cannot keep EnvironmentDO awake forever. */
+const MAX_FOLLOW_FAILURES = 6;
 
 const HELP = [
   '可用命令：',
@@ -469,6 +471,7 @@ class ImBridge {
   /** Deliver each finished turn of a conversation's Session once, from its durable cursor. */
   follow(key) {
     if (this.followers.has(key)) return;
+    let gaveUp = false;
     const task = background(this.ctx, 'dsh-im follow ' + key, async signal => {
       for (let attempt = 0; !signal.aborted; attempt++) {
         const row = this.conversations.get(key);
@@ -478,11 +481,12 @@ class ImBridge {
         const touch = () => {clearTimeout(timer); timer = setTimeout(() => idle.abort(new Error('Session follow was idle')), FOLLOW_IDLE_MS);};
         try {
           touch();
-          let reply = '', draft = '', attemptId, lastCardUpdate = 0;
+          let reply = '', draft = '', attemptId, lastCardUpdate = 0, openTurn = false, lastSeq = -1;
           this.startActivity(key);
           const consumed = new Set(), foreign = [];
           for await (const frame of this.ctx.sessionController.follow({address: {kind: 'session', sessionId: row.sessionId}, assistantStream: true}, AbortSignal.any([signal, idle.signal]))) {
             touch();
+            attempt = 0;
             if (frame?.type === 'assistant-stream' && consumed.size) {
               const live = frame.frame;
               if (live.type === 'start') {draft = ''; attemptId = live.attemptId;}
@@ -495,6 +499,9 @@ class ImBridge {
             for (const event of events) {
               const current = this.conversations.get(key);
               if (!current || current.sessionId !== row.sessionId) return;
+              if (typeof event?.seq === 'number' && event.seq > lastSeq) lastSeq = event.seq;
+              if (event?.type === 'turn/start') openTurn = true;
+              else if (event?.type === 'turn/end') openTurn = false;
               if (!event || event.seq <= current.delivered) continue;
               if (event.type === 'turn/start') {reply = ''; consumed.clear(); foreign.length = 0;}
               else if (event.type === 'user/message') {
@@ -526,16 +533,31 @@ class ImBridge {
                 if (!next.pending.length && !((next.notified ?? -1) > next.delivered)) return;
               }
             }
-            if (frame?.type === 'snapshot' && consumed.size && frame.assistantStream?.activeAttempt) {
-              const active = frame.assistantStream.activeAttempt;
-              attemptId = active.attemptId;
-              draft = active.stream.filter(chunk => chunk?.type === 'text-delta').map(chunk => chunk.text).join('');
-              if (draft && !this.conflicts(key, foreign)) {await this.updateCard(key, draft); lastCardUpdate = Date.now();}
+            if (frame?.type === 'snapshot') {
+              const latest = this.conversations.get(key);
+              if (latest && latest.sessionId === row.sessionId && !latest.pending?.length && !openTurn && !frame.assistantStream?.activeAttempt) {
+                if ((latest.notified ?? -1) > latest.delivered) {
+                  await this.conversations.update(key, value => value.sessionId === row.sessionId ? {...value, delivered: Math.max(value.delivered, lastSeq, value.notified ?? -1)} : value);
+                }
+                await this.stopActivity(key);
+                return;
+              }
+              if (consumed.size && frame.assistantStream?.activeAttempt) {
+                const active = frame.assistantStream.activeAttempt;
+                attemptId = active.attemptId;
+                draft = active.stream.filter(chunk => chunk?.type === 'text-delta').map(chunk => chunk.text).join('');
+                if (draft && !this.conflicts(key, foreign)) {await this.updateCard(key, draft); lastCardUpdate = Date.now();}
+              }
             }
           }
         } catch (error) {
           if (signal.aborted) return;
           console.warn(`dsh-im follow ${key}: ${error instanceof Error ? error.message : String(error)}`);
+          if (attempt >= MAX_FOLLOW_FAILURES - 1) {
+            gaveUp = true;
+            await this.stopActivity(key);
+            return;
+          }
           await sleep(Math.min(30_000, 1000 * 2 ** attempt), signal);
         } finally {clearTimeout(timer);}
       }
@@ -546,7 +568,7 @@ class ImBridge {
       this.followers.delete(key);
       // A new prompt or notification can arrive between the final cursor write and cleanup.
       const row = this.conversations.get(key);
-      if (!this.closed && (row?.pending?.length || (row?.notified ?? -1) > row?.delivered)) this.follow(key);
+      if (!gaveUp && !this.closed && (row?.pending?.length || (row?.notified ?? -1) > row?.delivered)) this.follow(key);
     });
   }
 }

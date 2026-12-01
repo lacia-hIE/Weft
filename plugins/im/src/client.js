@@ -205,10 +205,15 @@ function Bot({channel, bot, others, onDiscard, editor, active, access, setAccess
   const hasSecret = field => editor.hasSecret(pathOf(bot, field));
   const reset = () => {form.discard(); setView('list');};
   React.useEffect(() => () => task.current?.abort(), []);
-  // Polling belongs to the selected panel; switching channels preserves its draft and QR capability.
+  // Polling belongs to the selected panel; only poll while login/connection is in progress so idle environments can hibernate.
   React.useEffect(() => {
     if (!active || !access || !enabled || working || channel !== 'weixin' && current.connectionMode !== 'qr') return;
-    const abort = new AbortController(); let timer;
+    const abort = new AbortController(); let timer; let needsPoll = true;
+    const schedule = delay => {
+      clearTimeout(timer);
+      if (abort.signal.aborted || !needsPoll || document.hidden) return;
+      timer = setTimeout(read, delay);
+    };
     const read = async () => {
       try {
         const next = await channelRequest(base, channel, route, access, 'status', 'GET', t, abort.signal);
@@ -216,11 +221,14 @@ function Bot({channel, bot, others, onDiscard, editor, active, access, setAccess
         if (channel !== 'weixin' && next.botId && !botValue(bot, editor.scope.getSnapshot().value).accountConfigured) await form.commit({accountConfigured: true}, false);
         setStatus(next); setCheckedAt(Date.now());
         if (next.state === 'online') setView(previous => previous === 'scan' ? 'list' : previous);
-        if (['online', 'login', 'ready', 'connecting'].includes(next.state) || next.botId) timer = setTimeout(read, ['login', 'connecting'].includes(next.state) ? 2000 : 10000);
-      } catch (reason) {if (!abort.signal.aborted) form.setError(reason.message);}
+        needsPoll = ['login', 'connecting'].includes(next.state);
+        if (needsPoll) schedule(2000);
+      } catch (reason) {needsPoll = false; if (!abort.signal.aborted) form.setError(reason.message);}
     };
-    timer = setTimeout(read, 2000);
-    return () => {abort.abort(); clearTimeout(timer);};
+    const onVisibility = () => {if (!document.hidden && needsPoll) schedule(2000); else if (document.hidden) clearTimeout(timer);};
+    document.addEventListener('visibilitychange', onVisibility);
+    schedule(2000);
+    return () => {abort.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', onVisibility);};
   }, [access, active, enabled, working, generation, base, channel, route, current.connectionMode, t]);
 
   const perform = async operation => {

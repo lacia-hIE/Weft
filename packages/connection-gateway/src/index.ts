@@ -53,7 +53,7 @@ export type ConnectionSpec = z.infer<typeof connectionSpec>;
 export const connectionPatch = z.object({heartbeat: heartbeat.optional(), idleMs: idleMs.optional(), state: z.record(name, value).optional()}).strict();
 
 const MAX_FRAME = 1_048_576, MAX_RESPONSE = 4_194_304, MAX_EVENTS = 1000, MAX_BUFFER = 16_777_216, BATCH = 32;
-const ALARM_MS = 60_000, LEASE_MS = 600_000;
+const ALARM_MS = 60_000, MAIL_ALARM_MS = 300_000, WATCHDOG_ALARM_MS = 300_000, LEASE_MS = 1_800_000;
 const backoff = (attempt: number, cap = 30_000) => Math.min(cap, 1000 * 2 ** Math.max(0, attempt - 1));
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
@@ -156,6 +156,7 @@ export abstract class ConnectionGateway<Env = unknown> extends DurableObject<Env
     this.ctx.storage.sql.exec('DELETE FROM mail_deliveries WHERE key=?', key);
     for (const resolve of this.live.get(key)?.drained.splice(0) ?? []) resolve();
     this.live.delete(key);
+    if (!this.count()) void this.ctx.storage.deleteAlarm();
   }
 
   /** IMAP/SMTP operations are limited to the mailbox held by this admitted connection. */
@@ -186,7 +187,7 @@ export abstract class ConnectionGateway<Env = unknown> extends DurableObject<Env
 
   override async alarm(): Promise<void> {
     const rows = this.ctx.storage.sql.exec<Row>('SELECT * FROM connections').toArray();
-    if (!rows.length) return;
+    if (!rows.length) {await this.ctx.storage.deleteAlarm(); return;}
     for (const row of rows) {
       const live = this.liveOf(row.key);
       if ((row.status === 'connecting' || row.status === 'open') && !live.socket && !live.connecting && !live.poll) this.start(row.key);
@@ -203,7 +204,22 @@ export abstract class ConnectionGateway<Env = unknown> extends DurableObject<Env
         for (const row of group) if (!valid.has(row.connection_id)) this.close(row.key);
       }));
     }
-    if (this.count()) await this.ctx.storage.setAlarm(Date.now() + ALARM_MS);
+    const remaining = this.ctx.storage.sql.exec<Row>('SELECT * FROM connections').toArray();
+    if (!remaining.length) {await this.ctx.storage.deleteAlarm(); return;}
+    await this.ctx.storage.setAlarm(Date.now() + this.nextAlarmDelay(remaining));
+  }
+
+  private nextAlarmDelay(rows: Row[]): number {
+    const buffered = this.ctx.storage.sql.exec<{count: number}>('SELECT count(*) AS count FROM events').one().count > 0;
+    if (buffered) return ALARM_MS;
+    let hasMail = false;
+    for (const row of rows) {
+      const kind = (JSON.parse(row.spec) as ConnectionSpec).kind;
+      if (kind === 'mail') {hasMail = true; continue;}
+      const live = this.live.get(row.key);
+      if ((row.status === 'connecting' || row.status === 'open') && !live?.socket && !live?.connecting && !live?.poll) return ALARM_MS;
+    }
+    return hasMail ? MAIL_ALARM_MS : WATCHDOG_ALARM_MS;
   }
 
   private count(): number {return this.ctx.storage.sql.exec<{count: number}>('SELECT count(*) AS count FROM connections').one().count;}

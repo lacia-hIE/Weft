@@ -58,10 +58,9 @@ async function api<T>(messages: ApiMessages, path: string, method: string, body?
   return value as T
 }
 
-const HIDDEN_FACTOR = 6
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b)
 /**
- * Poll an endpoint while mounted, backing off when the document is hidden.
+ * Poll an endpoint while mounted and visible, pausing when the document is hidden.
  * Preserves the last successful value across dependency changes and errors, skips state updates when the response is unchanged,
  * and drops stale responses when `deps` or `intervalMs` changes start a new subscription.
  */
@@ -83,11 +82,11 @@ export function usePoll<T>(load: () => Promise<T>, deps: readonly unknown[], int
       } catch (failure) {
         if (active) setState(previous => ({ ...previous, error: failure instanceof Error ? failure : new Error(String(failure)) }))
       } finally {
-        if (active) timer = setTimeout(run, document.hidden ? intervalMs * HIDDEN_FACTOR : intervalMs)
+        if (active && !document.hidden) timer = setTimeout(run, intervalMs)
       }
     }
     const run = () => (queue = queue.then(once))
-    const shown = () => { if (!document.hidden) void run() }
+    const shown = () => { if (document.hidden) clearTimeout(timer); else void run() }
     refresh.current = run
     void run()
     document.addEventListener('visibilitychange', shown)
