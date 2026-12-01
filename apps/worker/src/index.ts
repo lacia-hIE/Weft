@@ -317,7 +317,7 @@ export class SessionDO extends DurableObject<Env> {
             return exported.PluginCapabilities({props: {scope, pluginId, runId}});
           },
         });
-      }}, runtime.turnTimeoutMs, {
+      }}, runtime.nativeTurnTimeouts, {
         waitUntil: promise => {this.ctx.waitUntil(promise);},
         changed: () => this.publishNativeSummary(scope),
         failed: (failure, sessionId) => controlFor(this.env, owner).nativeEvent(owner, 'api-session/error', [sessionId ?? scope.sessionId, failure.message]),

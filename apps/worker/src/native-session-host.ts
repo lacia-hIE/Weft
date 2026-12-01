@@ -1,13 +1,14 @@
 import { createUserMessage, freezeMessage } from '@deepseek-ai/dsh-llm';
-import type { UserMessage } from '@deepseek-ai/dsh-session';
+import { SessionId, type UserMessage } from '@deepseek-ai/dsh-session';
 import type { SessionPromptRequest, SessionUpdateQueueRequest } from '@deepseek-ai/dsh-api-session-controller/types';
 import { canonicalClientTimeZone } from '@deepseek-ai/dsh-util-time';
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol';
 import { openHarnessSession, type RuntimeOptions, type HarnessSessionHost } from '../../../packages/harness-runtime/src/runtime.ts';
-import { turnFailure, type TurnFailure } from '../../../packages/model-provider/src/index.ts';
+import { turnFailure, type TurnFailure, type TurnTimeouts } from '../../../packages/model-provider/src/index.ts';
 import {resolvePromptFileReceipts} from '../../../.generated/official-prompt-files.ts';
 import {AttachmentError} from '@deepseek-ai/dsh-attachment';
 import type {} from '../../../packages/native-attachments/src/index.ts';
+import { TurnWatchdog } from './turn-watchdog.ts';
 
 interface Owner {
   waitUntil(promise: Promise<unknown>): void;
@@ -22,26 +23,52 @@ export class NativeSessionHost {
   private admission = Promise.resolve();
   private publication = Promise.resolve();
   private driver: Promise<void> | undefined;
-  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly watchdog: TurnWatchdog;
   private closed = false;
-  private constructor(private readonly options: RuntimeOptions, private readonly turnTimeoutMs: number, private readonly owner: Owner) {}
+  private constructor(private readonly options: RuntimeOptions, turnTimeouts: TurnTimeouts, private readonly owner: Owner) {
+    this.watchdog = new TurnWatchdog(turnTimeouts, (sessionId, reason) => {
+      this.runtime?.ctx.agents.get(SessionId(sessionId))?.cancel({kind: 'hook', reason: 'turn-deadline'}, {keepInbox: true});
+      owner.waitUntil(owner.failed({
+        code: 'TURN_TIMEOUT',
+        message: reason === 'idle' ? 'Turn timed out due to inactivity' : 'Turn deadline exceeded',
+        status: 504,
+      }, sessionId));
+    });
+  }
 
-  static async open(options: RuntimeOptions, turnTimeoutMs: number, owner: Owner): Promise<NativeSessionHost> {
-    const host = new NativeSessionHost(options, turnTimeoutMs, owner);
+  static async open(options: RuntimeOptions, turnTimeouts: TurnTimeouts, owner: Owner): Promise<NativeSessionHost> {
+    const host = new NativeSessionHost(options, turnTimeouts, owner);
     host.runtime = await openHarnessSession({...options, onEvent: (event, session) => {
       options.onEvent?.(event, session);
       if (event.type === 'turn/start') {
-        host.clearTimer(session.id);
-        host.timers.set(session.id, setTimeout(() => {
-          host.runtime?.ctx.agents.get(session.id)?.cancel({kind: 'hook', reason: 'turn-deadline'}, {keepInbox: true});
-          owner.waitUntil(owner.failed({code: 'TURN_TIMEOUT', message: 'Turn deadline exceeded', status: 504}, session.id));
-        }, turnTimeoutMs));
-      } else if (event.type === 'turn/end') host.clearTimer(session.id);
+        host.watchdog.start(session.id);
+        if (session.header.parentSession) {
+          for (const ancestor of host.lineage(session.header.parentSession)) host.watchdog.activity(ancestor, true);
+        }
+      } else if (event.type === 'turn/end') {
+        host.watchdog.stop(session.id);
+        if (session.header.parentSession) {
+          for (const ancestor of host.lineage(session.header.parentSession)) host.watchdog.activity(ancestor, true);
+        }
+      } else {
+        for (const id of host.lineage(session.id, session.header.parentSession)) host.watchdog.activity(id, true);
+      }
       host.changed();
+    }, onFrame: (frame, agent) => {
+      options.onFrame?.(frame, agent);
+      for (const id of host.lineage(agent.id, agent.session.header.parentSession)) host.watchdog.activity(id);
     }});
+    for (const event of ['user-questions/request', 'approval/request'] as const) {
+      host.runtime.ctx.on(event as 'user-questions/request', (async (request: {readonly agent?: {id: string; session: {header: {parentSession?: string}}}}, next: () => unknown) => {
+        const ids = request.agent ? host.lineage(request.agent.id, request.agent.session.header.parentSession) : [];
+        for (const id of ids) host.watchdog.pause(id);
+        try { return await next(); }
+        finally { for (const id of ids) host.watchdog.resume(id); }
+      }) as never, {global: true, prepend: true});
+    }
     host.runtime.ctx.on('agent/status', () => {host.changed(); host.watch();}, {global: true});
     host.runtime.ctx.on('agent/error', ({error, agent}) => {owner.waitUntil(owner.failed(turnFailure(error), agent.id));}, {global: true});
-    host.runtime.ctx.on('agent/disposed', ({agent}) => {host.clearTimer(agent.id);}, {global: true});
+    host.runtime.ctx.on('agent/disposed', ({agent}) => {host.watchdog.stop(agent.id);}, {global: true});
     host.runtime.ctx.sessionProjections.onChanged(() => {host.changed();});
     host.changed();
     // Cold recovery can release persisted queued input after factory setup.
@@ -51,7 +78,17 @@ export class NativeSessionHost {
 
   get ctx() { return this.runtime!.ctx; }
   get agent() { return this.runtime!.agent; }
-  private clearTimer(id: string): void {const timer = this.timers.get(id); if (timer !== undefined) clearTimeout(timer); this.timers.delete(id);}
+  private lineage(sessionId: string, parentSession?: string): string[] {
+    const ids = [sessionId];
+    const seen = new Set(ids);
+    let next = parentSession ?? this.runtime?.ctx.agents.get(SessionId(sessionId))?.session.header.parentSession;
+    while (next && !seen.has(next)) {
+      seen.add(next);
+      ids.push(next);
+      next = this.runtime?.ctx.agents.get(SessionId(next))?.session.header.parentSession;
+    }
+    return ids;
+  }
   private changed(): void {
     if (!this.runtime || this.closed) return;
     this.publication = this.publication.catch(() => {}).then(async () => {
@@ -176,7 +213,7 @@ export class NativeSessionHost {
     });
   }
   async dispose(): Promise<void> {
-    this.closed = true; for (const id of this.timers.keys()) this.clearTimer(id);
+    this.closed = true; this.watchdog.dispose();
     await this.runtime?.dispose();
     await this.publication.catch(() => {});
   }

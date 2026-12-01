@@ -5,7 +5,7 @@ import type { SessionScope } from '../../../packages/tenant/src/index.ts';
 import type { AgentRevision } from '../../../packages/control-plane/src/contracts.ts';
 import type { RuntimeOptions } from '../../../packages/harness-runtime/src/runtime.ts';
 import type { createSessionReader } from '../../../packages/harness-runtime/src/session-reader.ts';
-import { ModelConfigurationError, turnTimeoutFor } from '../../../packages/model-provider/src/index.ts';
+import { ModelConfigurationError, nativeTurnTimeoutsFor, turnTimeoutFor } from '../../../packages/model-provider/src/index.ts';
 import { credentialRefFor, defaultSelectionOf, mountNativeModels, readModelSections, type EnvironmentModels } from '../../../packages/native-models/src/index.ts';
 import { EnvironmentCredentialReader } from '../../../packages/native-environment/src/index.ts';
 import { ScriptedAdapter } from '../../../packages/harness-runtime/src/scripted-adapter.ts';
@@ -227,5 +227,5 @@ export async function sessionRuntime(env: Env, storage: DurableObjectStorage, sc
       }, {global: true});
     },
   };
-  return {options, turnTimeoutMs: turnTimeoutFor(env)};
+  return {options, turnTimeoutMs: turnTimeoutFor(env), nativeTurnTimeouts: nativeTurnTimeoutsFor(env)};
 }

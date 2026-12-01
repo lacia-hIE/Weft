@@ -1,23 +1,19 @@
-import { z } from 'zod';
 import { LlmError } from '@deepseek-ai/dsh-llm';
 import { safeProviderError } from '../../native-models/src/index.ts';
-
-// Replaced with a literal by the build. Production cannot enable validation adapters.
-declare const WEFT_VALIDATION_BUILD: boolean;
-export interface ModelEnvironment {
-  MODEL_BACKEND?: string;
-  MODEL_TURN_TIMEOUT_MS?: string;
-}
+export {
+  DEFAULT_NATIVE_TURN_IDLE_TIMEOUT_MS,
+  DEFAULT_NATIVE_TURN_MAX_TIMEOUT_MS,
+  DEFAULT_TURN_TIMEOUT_MS,
+  nativeTurnTimeoutsFor,
+  turnTimeoutFor,
+  type ModelEnvironment,
+  type TurnTimeouts,
+} from './timeouts.ts';
 
 export class ModelConfigurationError extends Error {
   constructor(readonly code: 'MODEL_NOT_CONFIGURED' | 'MODEL_CONFIGURATION_INVALID') {
     super(code === 'MODEL_NOT_CONFIGURED' ? 'Configure an API key in Settings → Models for this environment' : 'Invalid environment model configuration');
   }
-}
-
-/** The whole-turn deadline; validation builds may shorten it for deadline tests. */
-export function turnTimeoutFor(env: ModelEnvironment): number {
-  return WEFT_VALIDATION_BUILD && env.MODEL_TURN_TIMEOUT_MS ? z.coerce.number().int().min(1).max(600_000).parse(env.MODEL_TURN_TIMEOUT_MS) : 180_000;
 }
 
 export interface TurnFailure { code: string; message: string; status: number }
