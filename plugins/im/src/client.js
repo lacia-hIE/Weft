@@ -287,7 +287,10 @@ function Bot({channel, bot, others, onDiscard, editor, active, access, setAccess
   const field = (name, secret = false) => h(Field, {key: name, label: t(name), disabled, secret, value: secret ? draft[name] ?? '' : value[name] ?? '', placeholder: secret ? t('secretHint') : '', onChange: text => form.edit(name, text)});
   const scan = channel === 'email' ? null : h(Action, {kind: 'primary', disabled: disabled || form.dirty, onClick: () => void perform('scan')}, h(Icon, {kind: 'qr'}), t(configured ? 'rescan' : 'scan'));
   const manual = h(Action, {disabled, 'aria-pressed': view === 'manual', onClick: async () => {if (view === 'manual') reset(); else {if (view === 'scan') await perform('cancel'); setView('manual');}}}, h(Icon, {kind: 'key'}), t(view === 'manual' ? 'hideCredentials' : 'manual'));
-  const transportLabel = channel === 'email' ? 'emailTransport' : channel === 'weixin' ? 'weixinTransport' : current.connectionMode === 'qr' ? 'websocketTransport' : 'callbackTransport';
+  const weixinInterval = channel === 'weixin' ? Number(current.pollIntervalSeconds ?? 180) : 0;
+  const transportText = channel === 'weixin' && weixinInterval > 0
+    ? t('weixinScheduledTransport').replace('{seconds}', String(weixinInterval))
+    : t(channel === 'email' ? 'emailTransport' : channel === 'weixin' ? 'weixinTransport' : current.connectionMode === 'qr' ? 'websocketTransport' : 'callbackTransport');
   const tabs = ['general', 'access', 'context', ...(channel === 'feishu' ? ['groupSettings'] : [])];
   const name = value.displayName || t(channel);
   return h('div', {className: 'dim-botPage'},
@@ -328,6 +331,8 @@ function Bot({channel, bot, others, onDiscard, editor, active, access, setAccess
           h(Action, {key: 'consumers', disabled: disabled || form.dirty, onClick: () => void perform('consumers')}, t(consumers ? 'refreshConsumers' : 'loadConsumers')),
           h('p', {key: 'consumer-hint', className: 'im-description'}, t(consumers && !consumers.length ? 'noConsumers' : 'consumerHint')),
           h('p', {key: 'new', className: 'im-description'}, t('newSessionsHint')),
+          channel === 'weixin' ? h('label', {key: 'poll-interval', className: 'dim-credentialField'}, t('pollIntervalSeconds'), h('input', {type: 'number', min: 0, max: 3600, disabled, value: value.pollIntervalSeconds ?? 180, onChange: event => form.edit('pollIntervalSeconds', Math.min(3600, Math.max(0, Math.trunc(Number(event.target.value) || 0))))})) : null,
+          channel === 'weixin' ? h('p', {key: 'poll-interval-hint', className: 'im-description'}, t('pollIntervalHint')) : null,
           channel !== 'email' ? h('label', {key: 'chars', className: 'dim-credentialField'}, t('maxChars'), h('input', {type: 'number', min: 200, max: channel === 'feishu' ? 10000 : channel === 'qq' ? 5000 : 4000, disabled, value: value.maxChars, onChange: event => form.edit('maxChars', Number(event.target.value))})) : null,
           channel !== 'weixin' && channel !== 'email' && current.connectionMode !== 'qr' ? h('div', {key: 'callback'}, h(Callback, {url: `${base}/${route}`, copied, setCopied, t, onError: form.setError})) : null] : settingsTab === 'access' ? h(AccessSettings, {channel, value, edit: form.edit, disabled, t})
           : settingsTab === 'context' ? h(ContextSettings, {channel, value, edit: form.edit, disabled, t}) : [
@@ -341,7 +346,7 @@ function Bot({channel, bot, others, onDiscard, editor, active, access, setAccess
           onDiscard ? h(Action, {disabled, onClick: onDiscard}, t('cancel')) : bot ? h(Action, {kind: 'danger', disabled, onClick: () => void perform('remove')}, t('remove')) : null)),
       h('div', {className: 'dim-emptyBrand'}, h(Logo, {channel, large: true}))) : null,
     view === 'list' && configured ? h('section', {className: 'dim-listSection', 'aria-label': t('bots')},
-      h('div', {className: 'dim-listHeading'}, h('h3', null, name), h('span', {className: 'im-transport', title: t(transportLabel)}, t(transportLabel))),
+      h('div', {className: 'dim-listHeading'}, h('h3', null, name), h('span', {className: 'im-transport', title: transportText}, transportText)),
       h('article', {className: 'dim-botCard', 'aria-label': name}, h('div', {className: 'dim-botCardBody'},
         h('div', {className: 'dim-botCardTop'}, h('div', {className: 'dim-botIdentity'}, h(Logo, {channel}), h('div', {className: 'dim-botName'}, h('h3', null, name), h('p', null, status?.botId || current.appId || current.address || t('weixinAccount')))),
           h('div', {className: 'dim-botHealthGroup'}, h('div', {className: 'dim-botHealth', role: 'status'}, h('span', {className: 'dim-healthDot', 'data-tone': connected || state === 'ready' ? 'success' : state === 'expired' ? 'error' : 'warning'}), t(state)),

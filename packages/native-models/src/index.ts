@@ -66,20 +66,22 @@ async function* redacted(stream: AsyncIterable<StreamChunk>): AsyncGenerator<Str
  */
 /** Package name of the official DeepSeek API-key route, as the original profile names its entry. */
 const DEEPSEEK_PACKAGE = '@deepseek-ai/dsh-llm-deepseek-api-key';
+// Durable Objects cannot rely on timer.unref() to allow eviction; refresh model listings on demand only.
+const deepseekConfig = (section: Record<string, unknown>) => ({...structuredClone(section), modelsMaxAgeMs: 0});
 
 export async function mountNativeModels(ctx: Context, sections: ModelSections): Promise<(next: ModelSections) => Promise<void>> {
   ctx.on('llm/stream', (_options, next) => redacted(next()));
   // DSH 0.2.2-rc.2's DeepSeek Search/Fetch API finds the API-key route's endpoint and key by this entry's id
   // and package name; under any other name it falls back to the official base and sends DEEPSEEK_API_KEY there.
   const loader = await workerdLoader(ctx, {[DEEPSEEK_PACKAGE]: LlmDeepSeekApiKey, 'llm-pi-ai': LlmPiAi});
-  await createEntry(loader, {id: DEEPSEEK_ENTRY, name: DEEPSEEK_PACKAGE, config: structuredClone(sections.deepseek)});
+  await createEntry(loader, {id: DEEPSEEK_ENTRY, name: DEEPSEEK_PACKAGE, config: deepseekConfig(sections.deepseek)});
   await createEntry(loader, {id: PI_AI_ENTRY, name: 'cordis:llm-pi-ai', config: structuredClone(sections.piAi)});
   let current = JSON.stringify(sections);
   return async next => {
     const serialized = JSON.stringify(next);
     if (serialized === current) return;
     current = serialized;
-    await loader.update(DEEPSEEK_ENTRY, {config: structuredClone(next.deepseek)});
+    await loader.update(DEEPSEEK_ENTRY, {config: deepseekConfig(next.deepseek)});
     await loader.update(PI_AI_ENTRY, {config: structuredClone(next.piAi)});
   };
 }

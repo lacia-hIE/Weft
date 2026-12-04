@@ -44,6 +44,7 @@ const fields = () => ({
   ...botSettings(),
   enabled: Schema.boolean().default(false).description('Log in at /<bot key>/login and long-poll messages.'),
   allowedSenders: Schema.array(Schema.string()).default([]).description('User ids allowed besides the account that scanned the login code.'),
+  pollIntervalSeconds: Schema.natural().min(0).max(3600).default(180).description('Seconds between iLink polls; 0 keeps a continuous long poll (higher Durable Object duration).'),
   maxChars: Schema.natural().min(200).max(4000).default(1800),
 });
 export const Config = botEntry(fields, {
@@ -66,18 +67,22 @@ async function start(ctx, bot, config) {
   // QR status polling cannot survive a plugin restart; do not serve an orphaned code.
   if (state().state === 'login') await save({state: 'idle', qrcode: undefined, qrcodeUrl: undefined});
 
-  /** The long poll lives in the shared gateway; the cursor advances once a batch is handled here. */
+  /** The poll lives in the shared gateway; the cursor advances once a batch is handled here. */
+  const pollIntervalSeconds = Number.isInteger(config.pollIntervalSeconds) ? Math.min(3600, Math.max(0, config.pollIntervalSeconds)) : 180;
+  const pollIntervalMs = pollIntervalSeconds * 1000;
+  // Bound empty long-poll waits in interval mode so the gateway Durable Object returns to sleep quickly.
+  const pollTimeoutMs = pollIntervalMs > 0 ? 8_000 : 45_000;
   const poll = () => {
     const account = state();
     connection = ctx.weftConnections.poll(bot, {
-      version: `${account.botId}:${account.session ?? ''}`,
+      version: `${account.botId}:${account.session ?? ''}:${pollIntervalMs}`,
       open() {
         const current = state();
         if (current.state !== 'online') throw new Error('WeChat account is not logged in');
         return {request: {url: new URL('ilink/bot/getupdates', current.baseUrl).href, method: 'POST', headers: headers(current.token),
           body: `{"get_updates_buf":{{cursor}},"base_info":${JSON.stringify({channel_version: PROTOCOL, bot_agent: 'Weft-dsh-im/0.1'})}}`},
         cursor: {path: 'get_updates_buf', initial: current.cursor ?? ''}, deliverWhen: {path: 'msgs', nonEmpty: true},
-        failWhen: [{path: 'ret', notIn: [0, null]}, {path: 'errcode', notIn: [0, null]}], timeoutMs: 45_000};
+        failWhen: [{path: 'ret', notIn: [0, null]}, {path: 'errcode', notIn: [0, null]}], timeoutMs: pollTimeoutMs, intervalMs: pollIntervalMs};
       },
       async response(body) {
         for (const message of body.msgs ?? []) {

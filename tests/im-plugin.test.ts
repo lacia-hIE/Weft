@@ -242,7 +242,7 @@ test('the deployment-bundled IM plugin bridges Feishu, QQ and WeChat conversatio
     await configure('im-feishu', {enabled: true, permissionPreset: 'read-only', managementKey: 'feishu-management', appId: 'cli_fixture', appSecret: 'feishu-secret', verificationToken: 'feishu-verify', encryptKey: 'feishu-encrypt', allowedSenders: ['ou_allowed']});
     await configure('im-qq', {enabled: true, permissionPreset: 'workspace-write', managementKey: 'qq-management', appId: '1020', appSecret: qqSecret, allowedSenders: ['qq-user']});
     await api.call('directoryPicker/createDirectory', {path: '/workspace', name: 'weixin-fixture'});
-    await configure('im-weixin', {enabled: true, permissionPreset: 'danger-full-access', loginKey: 'login-key-fixture', workspace: '/workspace/weixin-fixture'});
+    await configure('im-weixin', {enabled: true, permissionPreset: 'danger-full-access', loginKey: 'login-key-fixture', workspace: '/workspace/weixin-fixture', pollIntervalSeconds: 0});
     for (const [channel, key, botId] of [['feishu', 'feishu-management', 'cli_fixture'], ['qq', 'qq-management', '1020']] as const) {
       assert.equal((await hook(`/${channel}/status`)).status, 403);
       const checked = await hook(`/${channel}/status`, {headers: {authorization: `Bearer ${key}`}});

@@ -853,16 +853,18 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
     const {request} = sessionRemote.methods['session/follow'].input({strict: true}).create().parse({request: raw});
     if (request.address.kind !== 'session' || this.nativeSessionRoot(scope, request.address.sessionId) !== request.address.sessionId) throw new Error('Session stream is outside this environment');
     const address = {...scope, sessionId: request.address.sessionId};
+    const upstream = new AbortController();
     const response = await this.env.SESSIONS.getByName(sessionAddress(address)).fetch(new Request('https://session.internal/native-follow', {
-      method: 'POST', body: JSON.stringify({scope: address, operation: 'native-follow', args: {request}}),
+      method: 'POST', body: JSON.stringify({scope: address, operation: 'native-follow', args: {request}}), signal: upstream.signal,
     }));
     if (!response.body) return response;
     const reader = response.body.getReader();
+    const stopUpstream = async () => {upstream.abort(); await reader.cancel().catch(() => {});};
     const body = new ReadableStream<Uint8Array>({
       pull: async controller => {
-        try {this.nativePackageAuthorize(scope, receipt, 'sessions'); const part = await reader.read(); this.nativePackageAuthorize(scope, receipt, 'sessions'); if (part.done) controller.close(); else controller.enqueue(part.value);}
-        catch (error) {controller.error(error); await reader.cancel().catch(() => {});}
-      }, cancel: () => reader.cancel(),
+        try {this.nativePackageAuthorize(scope, receipt, 'sessions'); const part = await reader.read(); this.nativePackageAuthorize(scope, receipt, 'sessions'); if (part.done) {upstream.abort(); controller.close();} else controller.enqueue(part.value);}
+        catch (error) {controller.error(error); await stopUpstream();}
+      }, cancel: () => stopUpstream(),
     }, {highWaterMark: 0});
     return new Response(body, {status: response.status, headers: response.headers});
   }

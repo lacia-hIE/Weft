@@ -34,6 +34,7 @@ const name = z.string().regex(/^\w{1,64}$/);
 const headers = z.record(z.string().min(1).max(64), z.string().max(4096)).refine(value => Object.keys(value).length <= 32).default({});
 const heartbeat = z.object({everyMs: z.number().int().min(1000).max(300_000), frame}).strict();
 const idleMs = z.number().int().min(5000).max(900_000);
+const pollIntervalMs = z.number().int().min(0).max(3_600_000);
 const socketSpec = z.object({
   kind: z.literal('socket'), url: z.string().max(4096), headers, heartbeat: heartbeat.optional(),
   track: z.array(z.object({path, as: name}).strict()).max(8).default([]),
@@ -47,12 +48,13 @@ const pollSpec = z.object({
   deliverWhen: z.object({path, nonEmpty: z.literal(true)}).strict().optional(),
   failWhen: z.array(z.object({path, notIn: z.array(value).max(16)}).strict()).max(4).default([]),
   timeoutMs: z.number().int().min(1000).max(120_000).default(45_000),
+  intervalMs: pollIntervalMs.default(0),
 }).strict();
 export const connectionSpec = z.union([socketSpec, pollSpec, mailSpec]);
 export type ConnectionSpec = z.infer<typeof connectionSpec>;
 export const connectionPatch = z.object({heartbeat: heartbeat.optional(), idleMs: idleMs.optional(), state: z.record(name, value).optional()}).strict();
 
-const MAX_FRAME = 1_048_576, MAX_RESPONSE = 4_194_304, MAX_EVENTS = 1000, MAX_BUFFER = 16_777_216, BATCH = 32;
+const MAX_FRAME = 1_048_576, MAX_RESPONSE = 4_194_304, MAX_EVENTS = 1000, MAX_BUFFER = 16_777_216, BATCH = 32, MAX_INTERVAL_POLL_BATCHES = 5;
 const ALARM_MS = 60_000, MAIL_ALARM_MS = 300_000, WATCHDOG_ALARM_MS = 300_000, LEASE_MS = 1_800_000;
 const backoff = (attempt: number, cap = 30_000) => Math.min(cap, 1000 * 2 ** Math.max(0, attempt - 1));
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -100,6 +102,7 @@ export abstract class ConnectionGateway<Env = unknown> extends DurableObject<Env
     sql.exec('CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, event TEXT NOT NULL, bytes INTEGER NOT NULL, not_before INTEGER NOT NULL) STRICT');
     sql.exec('CREATE INDEX IF NOT EXISTS events_key ON events (key, id)');
     sql.exec('CREATE TABLE IF NOT EXISTS mail_deliveries (key TEXT NOT NULL, id TEXT NOT NULL, result TEXT, PRIMARY KEY(key, id)) STRICT');
+    sql.exec('CREATE TABLE IF NOT EXISTS poll_schedule (key TEXT PRIMARY KEY, next_at INTEGER NOT NULL) STRICT');
     // A deploy or eviction drops every socket; the alarm restores them from storage.
     void ctx.blockConcurrencyWhile(async () => {if (this.count() && await ctx.storage.getAlarm() === null) await ctx.storage.setAlarm(Date.now() + 1000);});
   }
@@ -121,6 +124,7 @@ export abstract class ConnectionGateway<Env = unknown> extends DurableObject<Env
     input.key, JSON.stringify(input.scope), JSON.stringify(input.receipt), input.connectionId, input.version.slice(0, 256), JSON.stringify(spec),
     accountChanged ? '{}' : existing?.state ?? '{}', accountChanged ? '' : existing?.cursor || (spec.kind === 'poll' ? spec.cursor.initial ?? '' : ''), existing?.attempts ?? 0);
     if (accountChanged) this.ctx.storage.sql.exec("UPDATE connections SET state='{}' WHERE key=?", input.key);
+    this.clearPollNext(input.key);
     await this.ensureAlarm();
     this.start(input.key);
     return {ok: true};
@@ -145,6 +149,7 @@ export abstract class ConnectionGateway<Env = unknown> extends DurableObject<Env
   }
   /** Drop the current socket or poll; after the backoff the plugin is asked for a fresh specification. */
   reconnect(key: string): void {
+    this.clearPollNext(key);
     const socket = this.live.get(key)?.socket;
     if (socket) {this.disconnected(key, socket, 'reconnect'); try {socket.close(1000, 'Reconnect');} catch { /* already closed */ }}
     else if (this.row(key)) {this.stop(key); this.liveOf(key); this.disconnected(key, undefined, 'reconnect');}
@@ -154,6 +159,7 @@ export abstract class ConnectionGateway<Env = unknown> extends DurableObject<Env
     this.ctx.storage.sql.exec('DELETE FROM events WHERE key=?', key);
     this.ctx.storage.sql.exec('DELETE FROM connections WHERE key=?', key);
     this.ctx.storage.sql.exec('DELETE FROM mail_deliveries WHERE key=?', key);
+    this.clearPollNext(key);
     for (const resolve of this.live.get(key)?.drained.splice(0) ?? []) resolve();
     this.live.delete(key);
     if (!this.count()) void this.ctx.storage.deleteAlarm();
@@ -188,11 +194,22 @@ export abstract class ConnectionGateway<Env = unknown> extends DurableObject<Env
   override async alarm(): Promise<void> {
     const rows = this.ctx.storage.sql.exec<Row>('SELECT * FROM connections').toArray();
     if (!rows.length) {await this.ctx.storage.deleteAlarm(); return;}
+    const now = Date.now(), scheduledPolls: Promise<void>[] = [];
     for (const row of rows) {
-      const live = this.liveOf(row.key);
-      if ((row.status === 'connecting' || row.status === 'open') && !live.socket && !live.connecting && !live.poll) this.start(row.key);
+      const live = this.liveOf(row.key), spec = JSON.parse(row.spec) as ConnectionSpec;
+      if ((row.status === 'connecting' || row.status === 'open') && !live.socket && !live.connecting && !live.poll) {
+        if (spec.kind === 'poll' && spec.intervalMs > 0) {
+          if (this.pollNext(row.key) <= now) {
+            this.setStatus(row.key, 'open');
+            scheduledPolls.push(this.poll(row.key));
+          }
+        } else {
+          this.start(row.key);
+        }
+      }
       this.pump(row.key);
     }
+    if (scheduledPolls.length) await Promise.allSettled(scheduledPolls);
     const lease = await this.ctx.storage.get<number>('lease') ?? 0;
     if (Date.now() >= lease) {
       await this.ctx.storage.put('lease', Date.now() + LEASE_MS);
@@ -204,23 +221,45 @@ export abstract class ConnectionGateway<Env = unknown> extends DurableObject<Env
         for (const row of group) if (!valid.has(row.connection_id)) this.close(row.key);
       }));
     }
-    const remaining = this.ctx.storage.sql.exec<Row>('SELECT * FROM connections').toArray();
-    if (!remaining.length) {await this.ctx.storage.deleteAlarm(); return;}
-    await this.ctx.storage.setAlarm(Date.now() + this.nextAlarmDelay(remaining));
+    await this.rescheduleAlarm();
   }
 
-  private nextAlarmDelay(rows: Row[]): number {
+  private async rescheduleAlarm(): Promise<void> {
+    const remaining = this.ctx.storage.sql.exec<Row>('SELECT * FROM connections').toArray();
+    if (!remaining.length) {await this.ctx.storage.deleteAlarm(); return;}
+    const lease = await this.ctx.storage.get<number>('lease') ?? 0;
+    await this.ctx.storage.setAlarm(Date.now() + this.nextAlarmDelay(remaining, lease));
+  }
+
+  private nextAlarmDelay(rows: Row[], lease: number): number {
     const buffered = this.ctx.storage.sql.exec<{count: number}>('SELECT count(*) AS count FROM events').one().count > 0;
     if (buffered) return ALARM_MS;
-    let hasMail = false;
+    const now = Date.now();
+    let delay: number | undefined;
+    const soonest = (ms: number) => {delay = delay === undefined ? ms : Math.min(delay, ms);};
     for (const row of rows) {
-      const kind = (JSON.parse(row.spec) as ConnectionSpec).kind;
-      if (kind === 'mail') {hasMail = true; continue;}
+      const spec = JSON.parse(row.spec) as ConnectionSpec;
+      if (spec.kind === 'mail') {soonest(MAIL_ALARM_MS); continue;}
+      if (spec.kind === 'poll' && spec.intervalMs > 0) {
+        if (row.status === 'connecting' || row.status === 'open') {
+          const nextAt = this.pollNext(row.key);
+          soonest(nextAt > now ? nextAt - now : spec.intervalMs);
+        } else {
+          soonest(WATCHDOG_ALARM_MS);
+        }
+        continue;
+      }
       const live = this.live.get(row.key);
       if ((row.status === 'connecting' || row.status === 'open') && !live?.socket && !live?.connecting && !live?.poll) return ALARM_MS;
+      soonest(WATCHDOG_ALARM_MS);
     }
-    return hasMail ? MAIL_ALARM_MS : WATCHDOG_ALARM_MS;
+    soonest(lease > now ? lease - now : LEASE_MS);
+    return Math.max(1000, delay ?? WATCHDOG_ALARM_MS);
   }
+
+  private pollNext(key: string): number {return this.ctx.storage.sql.exec<{next_at: number}>('SELECT next_at FROM poll_schedule WHERE key=?', key).toArray()[0]?.next_at ?? 0;}
+  private setPollNext(key: string, at: number): void {this.ctx.storage.sql.exec('INSERT INTO poll_schedule (key, next_at) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET next_at=excluded.next_at', key, at);}
+  private clearPollNext(key: string): void {this.ctx.storage.sql.exec('DELETE FROM poll_schedule WHERE key=?', key);}
 
   private count(): number {return this.ctx.storage.sql.exec<{count: number}>('SELECT count(*) AS count FROM connections').one().count;}
   private row(key: string): Row | undefined {return this.ctx.storage.sql.exec<Row>('SELECT * FROM connections WHERE key=?', key).toArray()[0];}
@@ -347,11 +386,14 @@ export abstract class ConnectionGateway<Env = unknown> extends DurableObject<Env
     const live = this.liveOf(key);
     if (live.poll) return;
     const abort = live.poll = new AbortController();
+    let scheduled = false;
     try {
-      for (let failures = 0; !abort.signal.aborted;) {
+      for (let failures = 0, batches = 0; !abort.signal.aborted;) {
         const row = this.row(key);
         if (!row || row.status !== 'open') return;
         const spec = JSON.parse(row.spec) as z.infer<typeof pollSpec>, state = JSON.parse(row.state) as Tracked;
+        const intervalMs = spec.intervalMs ?? 0;
+        if (intervalMs > 0) scheduled = true;
         let body: unknown;
         try {
           const response = await fetch(destination(spec.request.url), {method: spec.request.method, headers: spec.request.headers,
@@ -361,6 +403,8 @@ export abstract class ConnectionGateway<Env = unknown> extends DurableObject<Env
           body = JSON.parse(text);
         } catch (error) {
           if (abort.signal.aborted) return;
+          // In interval mode, return immediately so the Durable Object can sleep until the next alarm.
+          if (intervalMs > 0) {this.setPollNext(key, Date.now() + intervalMs); return;}
           // A long poll that times out is an empty batch.
           if (!(error instanceof Error && error.name === 'TimeoutError')) await wait(backoff(++failures, 60_000));
           continue;
@@ -368,19 +412,28 @@ export abstract class ConnectionGateway<Env = unknown> extends DurableObject<Env
         failures = 0;
         if (spec.failWhen.some(rule => !rule.notIn.includes((at(body, rule.path) ?? null) as never))) {
           this.setStatus(key, 'paused');
+          this.clearPollNext(key);
           this.enqueue(key, {type: 'failed', body});
           return;
         }
         const next = at(body, spec.cursor.path), wanted = spec.deliverWhen ? at(body, spec.deliverWhen.path) : true;
-        if (Array.isArray(wanted) ? wanted.length : wanted) {
+        const hasEvents = Boolean(Array.isArray(wanted) ? wanted.length : wanted);
+        if (hasEvents) {
           this.enqueue(key, {type: 'response', body});
           // The cursor advances only once the plugin has handled the batch.
           await new Promise<void>(resolve => {live.drained.push(resolve); abort.signal.addEventListener('abort', () => resolve(), {once: true});});
           if (abort.signal.aborted || !this.row(key)) return;
         }
         if (typeof next === 'string' && next) this.ctx.storage.sql.exec('UPDATE connections SET cursor=? WHERE key=?', next, key);
+        if (intervalMs > 0 && (!hasEvents || ++batches >= MAX_INTERVAL_POLL_BATCHES)) {
+          this.setPollNext(key, Date.now() + intervalMs);
+          return;
+        }
       }
-    } finally {if (live.poll === abort) live.poll = undefined;}
+    } finally {
+      if (live.poll === abort) live.poll = undefined;
+      if (scheduled && this.row(key)) await this.rescheduleAlarm().catch(() => {});
+    }
   }
 
   private enqueue(key: string, event: {type: string; [field: string]: unknown}, notBefore = 0): void {

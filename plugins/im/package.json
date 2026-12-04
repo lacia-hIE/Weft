@@ -1,6 +1,6 @@
 {
   "name": "@weft/dsh-im",
-  "version": "0.11.2",
+  "version": "0.11.3",
   "description": "Connect Feishu, WeChat, QQ and IMAP/SMTP email to DeepSeek Harness Sessions.",
   "license": "MIT",
   "type": "module",

@@ -10,8 +10,12 @@ const DOMAIN = {name: 'im_core', version: 3, compatibleVersions: [1, 2], tables:
 const SEEN_LIMIT = 2000;
 /** A follow stream without frames is reopened, so a missed boundary cannot pin a stream forever. */
 const FOLLOW_IDLE_MS = 600_000;
+/** Shorter idle bound when the initial snapshot shows no active turn or stream attempt. */
+const FOLLOW_STALE_IDLE_MS = 60_000;
 /** Stop retrying broken or deleted sessions so they cannot keep EnvironmentDO awake forever. */
 const MAX_FOLLOW_FAILURES = 6;
+/** Stop retrying streams that repeatedly time out without producing live progress. */
+const MAX_IDLE_RETRIES = 2;
 
 const HELP = [
   '可用命令：',
@@ -103,7 +107,7 @@ class ImBridge {
     this.channels.set(name, channel);
     void this.ready.then(() => {
       if (this.closed || this.channels.get(name) !== channel) return;
-      for (const [key, row] of this.conversations.entries()) if (row.channel === name && row.pending?.length) this.startActivity(key);
+      for (const [key, row] of this.conversations.entries()) if (row.channel === name && row.pending?.length && this.followers.has(key)) this.startActivity(key);
       for (const sessionId of new Set([...this.conversations.entries()].filter(([,row])=>row.channel===name).map(([,row])=>row.sessionId))) void this.questions.sync(sessionId).catch(()=>{});
     });
     return () => {if (this.channels.get(name) === channel) this.channels.delete(name);};
@@ -157,9 +161,10 @@ class ImBridge {
 
   async startActivity(key) {
     if (this.activities.has(key) || this.questions?.waiting(key)) return;
+    const startedAt = Date.now();
     const task = background(this.ctx, 'dsh-im activity ' + key, async signal => {
       try {
-        while (!signal.aborted) {
+        while (!signal.aborted && Date.now() - startedAt < FOLLOW_IDLE_MS) {
           const row = this.conversations.get(key), channel = this.channels.get(row?.channel);
           if (!row?.pending?.length || !channel?.typing) return;
           try {await channel.typing(row.target, true);} catch { /* Input status must not block the answer. */ }
@@ -473,20 +478,22 @@ class ImBridge {
     if (this.followers.has(key)) return;
     let gaveUp = false;
     const task = background(this.ctx, 'dsh-im follow ' + key, async signal => {
+      let idleTimeouts = 0;
       for (let attempt = 0; !signal.aborted; attempt++) {
         const row = this.conversations.get(key);
         if (!row?.pending?.length && !((row?.notified ?? -1) > row?.delivered)) return;
         const idle = new AbortController();
-        let timer;
-        const touch = () => {clearTimeout(timer); timer = setTimeout(() => idle.abort(new Error('Session follow was idle')), FOLLOW_IDLE_MS);};
+        let timer, activeTurn = false, progressed = false;
+        const touch = (ms = activeTurn ? FOLLOW_IDLE_MS : FOLLOW_STALE_IDLE_MS) => {clearTimeout(timer); timer = setTimeout(() => idle.abort(new Error('Session follow was idle')), ms);};
         try {
-          touch();
+          touch(FOLLOW_STALE_IDLE_MS);
           let reply = '', draft = '', attemptId, lastCardUpdate = 0, openTurn = false, lastSeq = -1;
           this.startActivity(key);
           const consumed = new Set(), foreign = [];
           for await (const frame of this.ctx.sessionController.follow({address: {kind: 'session', sessionId: row.sessionId}, assistantStream: true}, AbortSignal.any([signal, idle.signal]))) {
+            if (frame?.type === 'event' || frame?.type === 'assistant-stream') {progressed = true; attempt = 0; idleTimeouts = 0;}
+            if (frame?.type === 'assistant-stream') activeTurn = true;
             touch();
-            attempt = 0;
             if (frame?.type === 'assistant-stream' && consumed.size) {
               const live = frame.frame;
               if (live.type === 'start') {draft = ''; attemptId = live.attemptId;}
@@ -500,8 +507,8 @@ class ImBridge {
               const current = this.conversations.get(key);
               if (!current || current.sessionId !== row.sessionId) return;
               if (typeof event?.seq === 'number' && event.seq > lastSeq) lastSeq = event.seq;
-              if (event?.type === 'turn/start') openTurn = true;
-              else if (event?.type === 'turn/end') openTurn = false;
+              if (event?.type === 'turn/start') {openTurn = true; activeTurn = true;}
+              else if (event?.type === 'turn/end') {openTurn = false; activeTurn = false;}
               if (!event || event.seq <= current.delivered) continue;
               if (event.type === 'turn/start') {reply = ''; consumed.clear(); foreign.length = 0;}
               else if (event.type === 'user/message') {
@@ -528,14 +535,17 @@ class ImBridge {
                   catch (error) {console.warn(`dsh-im mirror ${key}: ${error instanceof Error ? error.message : String(error)}`);}
                 }
                 const next = await this.conversations.update(key, value => ({...value, delivered: event.seq, pending: value.pending.filter(id => !consumed.has(id)), card: undefined, cardFailed: undefined}));
+                progressed = true; attempt = 0; idleTimeouts = 0;
                 reply = '';
                 if (!next.pending.length) await this.stopActivity(key);
                 if (!next.pending.length && !((next.notified ?? -1) > next.delivered)) return;
               }
             }
             if (frame?.type === 'snapshot') {
+              activeTurn = openTurn || !!frame.assistantStream?.activeAttempt;
+              touch();
               const latest = this.conversations.get(key);
-              if (latest && latest.sessionId === row.sessionId && !latest.pending?.length && !openTurn && !frame.assistantStream?.activeAttempt) {
+              if (latest && latest.sessionId === row.sessionId && !latest.pending?.length && !activeTurn) {
                 if ((latest.notified ?? -1) > latest.delivered) {
                   await this.conversations.update(key, value => value.sessionId === row.sessionId ? {...value, delivered: Math.max(value.delivered, lastSeq, value.notified ?? -1)} : value);
                 }
@@ -553,7 +563,13 @@ class ImBridge {
         } catch (error) {
           if (signal.aborted) return;
           console.warn(`dsh-im follow ${key}: ${error instanceof Error ? error.message : String(error)}`);
-          if (attempt >= MAX_FOLLOW_FAILURES - 1) {
+          if (idle.signal.aborted) {
+            if (!progressed && !activeTurn || ++idleTimeouts >= MAX_IDLE_RETRIES) {
+              gaveUp = true;
+              await this.stopActivity(key);
+              return;
+            }
+          } else if (attempt >= MAX_FOLLOW_FAILURES - 1) {
             gaveUp = true;
             await this.stopActivity(key);
             return;
