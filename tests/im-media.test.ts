@@ -248,13 +248,20 @@ test('IM image admission keeps the original file alongside native visual input o
   try {
     fx.ctx.sessionController.uploadAttachment = async (_session: string, options: any, data: Uint8Array) => {
       assert.equal(options.mediaType, 'image/png');
+      assert.equal(options.name, 'pixel.png');
       return {file: {receiptId: 'original'}, image: {type: 'image', mediaType: 'image/png', data: Buffer.from(data).toString('base64')}};
     };
     assert.equal(await fx.receive({attachments: [attachment]}), 'accepted');
     assert.deepEqual(fx.prompts[0].content.slice(1), [{type: 'file', receiptId: 'original'}, {type: 'image', mediaType: 'image/png', data: png.toString('base64')}]);
-    fx.ctx.sessionController.uploadAttachment = async () => ({file: {receiptId: 'original'}, imageError: 'model has no image support'});
-    assert.equal(await fx.receive({attachments: [attachment]}), 'accepted');
+    fx.ctx.sessionController.uploadAttachment = async (_session: string, options: any) => {
+      assert.equal(options.name, 'image.png');
+      return {file: {receiptId: 'original'}, imageError: 'model has no image support'};
+    };
+    assert.equal(await fx.receive({attachments: [{name: 'image', image: true, load: async () => png}]}), 'accepted');
     assert.deepEqual(fx.prompts[1].content.slice(1), [{type: 'file', receiptId: 'original'}, {type: 'text', text: 'model has no image support'}]);
+    assert.equal(media.imageFileName('image', 'image/jpeg'), 'image.jpg');
+    assert.equal(media.imageFileName('photo.webp', 'image/webp'), 'photo.webp');
+    assert.equal(media.imageFileName('image', undefined), 'image');
   } finally {await fx.dispose();}
 });
 

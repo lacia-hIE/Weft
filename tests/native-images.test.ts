@@ -10,7 +10,9 @@ import {createRuntime, tenantId, url} from './helpers/miniflare.ts';
 import {nativeClient} from './helpers/native.ts';
 import {imageFixtures, paddedPng} from './helpers/images.ts';
 import {Response as ModelResponse, type V4FetchHandler} from 'miniflare';
+import {build} from 'esbuild';
 import {nativeFixtureResponse} from './helpers/native-plugin-model.ts';
+import type {CloudflareImageCodec as CloudflareImageCodecType, ImageCodecBinding, stripWebpMetadata as stripWebpMetadataType, webpFacts as webpFactsType} from '../packages/native-attachments/src/image-codec.ts';
 
 test('native image admission normalizes actual PNG bytes and authorizes original image reads across cold hosts', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'weft-native-images-'));
@@ -184,4 +186,61 @@ test('the complete native prompt accepts the configured 20 MB image and enforces
     const rejectedEvents = await (await runtime.dispatchFetch(url('alpha', `/v1/tenants/${tenantId('alpha')}/environments/default/sessions/image-rejected/events`))).json();
     assert.ok(!JSON.stringify(rejectedEvents).includes('sha256:'));
   } finally {await runtime.dispose();}
+});
+
+test('CloudflareImageCodec strips ICCP/EXIF/XMP metadata from WebP output while preserving raster and alpha', async () => {
+  const compiled = await build({entryPoints: ['packages/native-attachments/src/image-codec.ts'], bundle: true, platform: 'node', format: 'esm', write: false, tsconfig: '.generated/official-ui.source.tsconfig.json'});
+  const {CloudflareImageCodec, stripWebpMetadata, webpFacts} = await import('data:text/javascript;base64,' + Buffer.from(compiled.outputFiles![0]!.text).toString('base64')) as {
+    CloudflareImageCodec: typeof CloudflareImageCodecType;
+    stripWebpMetadata: typeof stripWebpMetadataType;
+    webpFacts: typeof webpFactsType;
+  };
+  const rgb = sharp({create: {width: 64, height: 32, channels: 3, background: {r: 200, g: 50, b: 30}}});
+  const rgba = sharp({create: {width: 64, height: 32, channels: 4, background: {r: 200, g: 50, b: 30, alpha: 0.5}}});
+  const cases = [
+    {label: 'lossy RGB with P3 ICC', hasAlpha: false, buf: await rgb.clone().withIccProfile('p3').webp({quality: 85}).toBuffer()},
+    {label: 'lossy RGBA with P3 ICC + EXIF', hasAlpha: true, buf: await rgba.clone().withIccProfile('p3').withExif({IFD0: {Copyright: 'Weft Test'}}).webp({quality: 85}).toBuffer()},
+    {label: 'lossless RGBA with P3 ICC', hasAlpha: true, buf: await rgba.clone().withIccProfile('p3').webp({lossless: true}).toBuffer()},
+  ];
+  for (const item of cases) {
+    assert.throws(() => webpFacts(new Uint8Array(item.buf)), /not a normalized WebP/, item.label + ' starts with metadata chunks');
+    const stripped = stripWebpMetadata(new Uint8Array(item.buf));
+    const facts = webpFacts(stripped);
+    assert.deepEqual(facts, {width: 64, height: 32, hasAlpha: item.hasAlpha}, item.label);
+    const meta = await sharp(stripped).metadata();
+    assert.equal(meta.format, 'webp');
+    assert.equal(meta.width, 64);
+    assert.equal(meta.height, 32);
+    assert.equal(meta.icc, undefined);
+    assert.equal(meta.exif, undefined);
+  }
+  const sourcePng = await rgb.clone().withIccProfile('p3').png().toBuffer();
+  const webpWithMeta = await rgba.clone().withIccProfile('p3').withExif({IFD0: {Copyright: 'Weft Test'}}).webp({quality: 85}).toBuffer();
+  const binding: ImageCodecBinding = {
+    async info(stream) {
+      const data = Buffer.from(await new Response(stream).arrayBuffer());
+      const meta = await sharp(data).metadata();
+      return {format: 'image/' + meta.format, fileSize: data.byteLength, width: meta.width!, height: meta.height!};
+    },
+    input() {
+      const handle = {
+        transform() {return handle;},
+        draw() {return handle;},
+        async output() {
+          return {
+            contentType: () => 'image/webp',
+            response: () => new Response(new Uint8Array(webpWithMeta), {headers: {'content-type': 'image/webp'}}),
+            image: () => new ReadableStream({start(c) {c.enqueue(new Uint8Array(webpWithMeta)); c.close();}}),
+          };
+        },
+      };
+      return handle as ReturnType<ImageCodecBinding['input']>;
+    },
+  };
+  const codec = new CloudflareImageCodec(binding);
+  const normalized = await codec.normalize({data: new Uint8Array(sourcePng), mediaType: 'image/png', name: 'screenshot.png'});
+  assert.deepEqual({width: normalized.image.width, height: normalized.image.height, hasAlpha: normalized.image.hasAlpha}, {width: 64, height: 32, hasAlpha: true});
+  const decoded = await sharp(normalized.image.data).metadata();
+  assert.equal(decoded.icc, undefined);
+  assert.equal(decoded.exif, undefined);
 });

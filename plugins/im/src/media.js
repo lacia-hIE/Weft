@@ -5,6 +5,11 @@ export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 export const MAX_MESSAGE_BYTES = 20 * 1024 * 1024;
 export const MAX_ATTACHMENTS = 10;
 export const fileName = value => String(value || 'file').split(/[\\/]/).pop().replace(/[\x00-\x1f\x7f]/g, '_').slice(0, 240) || 'file';
+const IMAGE_EXTENSIONS = {'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp'};
+export function imageFileName(value, mediaType) {
+  const name = fileName(value), ext = IMAGE_EXTENSIONS[mediaType];
+  return ext && !/\.[a-z0-9]{1,8}$/i.test(name) ? `${name}${ext}` : name;
+}
 export const base64 = value => Buffer.from(value).toString('base64');
 export function imageType(data) {
   const bytes = Buffer.from(data);

@@ -19,6 +19,61 @@ function bytes(data: Uint8Array, signal?: AbortSignal): ReadableStream<Uint8Arra
   }}, {highWaterMark: 0});
 }
 
+const STRIPPED_WEBP_CHUNKS = new Set(['ICCP', 'EXIF', 'XMP ']);
+
+/**
+ * Strip ICCP/EXIF/XMP metadata chunks that Cloudflare Images may preserve in WebP
+ * output, keeping only single-frame raster chunks (`VP8 `, `VP8L`, `ALPH`, and `VP8X`
+ * when `ALPH` is present).
+ */
+export function stripWebpMetadata(data: Uint8Array): Uint8Array {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const tag = (start: number) => String.fromCharCode(...data.subarray(start, start + 4));
+  const corrupt = (): never => {throw new AttachmentError('Stored image is not a normalized WebP.', 'ATTACHMENT_CORRUPT');};
+  if (data.byteLength < 20 || tag(0) !== 'RIFF' || tag(8) !== 'WEBP' || view.getUint32(4, true) + 8 !== data.byteLength) return corrupt();
+  let vp8x: Uint8Array | undefined, hasAlph = false, stripped = false;
+  const kept: Uint8Array[] = [];
+  for (let offset = 12; offset < data.byteLength;) {
+    if (offset + 8 > data.byteLength) return corrupt();
+    const kind = tag(offset), length = view.getUint32(offset + 4, true), start = offset + 8;
+    const end = start + length, paddedEnd = end + length % 2;
+    if (paddedEnd > data.byteLength) return corrupt();
+    if (kind === 'VP8X') {
+      if (vp8x || length !== 10 || data[start]! & 2) return corrupt();
+      vp8x = data.subarray(start, end);
+      if (data[start]! & (32 | 8 | 4)) stripped = true;
+    } else if (STRIPPED_WEBP_CHUNKS.has(kind)) {
+      stripped = true;
+    } else if (kind === 'ALPH' || kind === 'VP8 ' || kind === 'VP8L') {
+      if (kind === 'ALPH') hasAlph = true;
+      kept.push(data.subarray(offset, paddedEnd));
+    } else return corrupt();
+    offset = paddedEnd;
+  }
+  if (!stripped) return data;
+  if (!kept.length) return corrupt();
+  const emitVp8x = hasAlph;
+  if (emitVp8x && !vp8x) return corrupt();
+  let payloadBytes = 4 + (emitVp8x ? 18 : 0);
+  for (const chunk of kept) payloadBytes += chunk.byteLength;
+  const out = new Uint8Array(8 + payloadBytes);
+  const outView = new DataView(out.buffer);
+  out.set([82, 73, 70, 70], 0);
+  outView.setUint32(4, payloadBytes, true);
+  out.set([87, 69, 66, 80], 8);
+  let cursor = 12;
+  if (emitVp8x && vp8x) {
+    out.set([86, 80, 56, 88], cursor);
+    outView.setUint32(cursor + 4, 10, true);
+    out[cursor + 8] = 16;
+    out[cursor + 9] = 0; out[cursor + 10] = 0; out[cursor + 11] = 0;
+    out.set(vp8x.subarray(4, 10), cursor + 12);
+    cursor += 18;
+  }
+  for (const chunk of kept) {out.set(chunk, cursor); cursor += chunk.byteLength;}
+  return out;
+}
+
 /** Inspect only digest-verified, previously decoded output; never admit input from its header. */
 export function webpFacts(data: Uint8Array): ImageFacts {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -83,9 +138,10 @@ export class CloudflareImageCodec {
           chunks.push(chunk.value);
         }
       } finally {await reader.cancel().catch(() => {}); reader.releaseLock();}
-      const encoded = new Uint8Array(size);
+      const raw = new Uint8Array(size);
       let offset = 0;
-      for (const chunk of chunks) {encoded.set(chunk, offset); offset += chunk.byteLength;}
+      for (const chunk of chunks) {raw.set(chunk, offset); offset += chunk.byteLength;}
+      const encoded = stripWebpMetadata(raw);
       const facts = webpFacts(encoded);
       const decoded = await this.info(encoded, signal);
       if (decoded.format !== 'image/webp' || facts.width !== target.width || facts.height !== target.height || decoded.width !== facts.width || decoded.height !== facts.height) throw new Error('Codec output facts do not match');

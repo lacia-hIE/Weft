@@ -1,6 +1,6 @@
 import Schema from '@deepseek-ai/schemastery';
 import {defineTool} from '@deepseek-ai/dsh-tools';
-import {MAX_ATTACHMENT_BYTES, MAX_MESSAGE_BYTES, MAX_ATTACHMENTS, fileName, imageType} from './media.js';
+import {MAX_ATTACHMENT_BYTES, MAX_MESSAGE_BYTES, MAX_ATTACHMENTS, fileName, imageFileName, imageType} from './media.js';
 import {background, chunks, requestId, sleep} from './shared.js';
 import {captureContextEnhancementSource, enhanceContextContent, withSentAt, INJECTED_CONTEXT_TAGS} from './reference/context-enhancement.mjs';
 import {ImQuestions} from './questions.js';
@@ -358,7 +358,8 @@ class ImBridge {
         }
         total += data.byteLength;
         if (data.byteLength > MAX_ATTACHMENT_BYTES || total > MAX_MESSAGE_BYTES) throw new Error('单个附件最多 10 MiB，每条消息合计最多 20 MiB。');
-        const uploaded = await this.ctx.sessionController.uploadAttachment(row.sessionId, {name: fileName(attachment.name), image: !!attachment.image, mediaType: imageType(data) ?? ''}, data);
+        const detected = imageType(data);
+        const uploaded = await this.ctx.sessionController.uploadAttachment(row.sessionId, {name: imageFileName(attachment.name, detected), image: !!attachment.image, mediaType: detected ?? ''}, data);
         parts.push({type: 'file', receiptId: uploaded.file.receiptId});
         if (uploaded.image) parts.push(uploaded.image);
         if (uploaded.imageError) parts.push({type: 'text', text: uploaded.imageError});
