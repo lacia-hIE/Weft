@@ -34,20 +34,38 @@ export class InstalledPackageRuntime {
     ctx.effect(() => () => Promise.all([...this.active.keys()].map(name => this.stop(name))).then(() => {}), 'weft.installed-packages');
   }
   /**
-   * Keeps an Agent to what the managing package allows, read from the view above it, as a restriction may name only tools
-   * it inherits and refuses an unknown one. Its subagents keep the same list without the package's own tools.
+   * Keeps an Agent to what the managing package allows and denies, read from the view above it, as an allow restriction
+   * may name only tools it inherits and refuses an unknown one. Its subagents keep the same masks without the package's
+   * own scoped tools.
    */
   private limit(agent: Agent): void {
     const allow = this.managed?.allow;
+    const deny = this.managed?.deny;
     const previous = this.limits.get(agent);
-    if (!allow) {previous?.dispose(); this.limits.delete(agent); return;}
+    if (!allow && !deny?.length) {previous?.dispose(); this.limits.delete(agent); return;}
     const own = agent.id === this.source.sessionId ? this.managed!.tools : [];
-    const allowed = (name: string) => own.includes(name) || allow.some(pattern => pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : name === pattern);
-    const names = agent.ctx.tools.schemas(scopeParentOf(agent)).map(tool => tool.name).filter(allowed);
-    const signature = JSON.stringify(names);
+    const matches = (patterns: readonly string[], name: string) => patterns.some(pattern => pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : name === pattern);
+    const inherited = agent.ctx.tools.schemas(scopeParentOf(agent)).map(tool => tool.name);
+    const filter: {allow?: string[]; deny?: string[]} = {};
+    if (allow) {
+      filter.allow = inherited.filter(name => own.includes(name) || matches(allow, name));
+    }
+    if (deny?.length) {
+      const denied = new Set<string>();
+      for (const pattern of deny) {
+        if (pattern.endsWith('*')) {
+          for (const name of inherited) if (name !== 'run_code' && !own.includes(name) && matches([pattern], name)) denied.add(name);
+        } else if (pattern !== 'run_code' && !own.includes(pattern)) {
+          denied.add(pattern);
+        }
+      }
+      if (denied.size) filter.deny = [...denied];
+    }
+    if (!filter.allow && !filter.deny) {previous?.dispose(); this.limits.delete(agent); return;}
+    const signature = JSON.stringify(filter);
     if (previous?.signature === signature) return;
     previous?.dispose();
-    this.limits.set(agent, {signature, dispose: agent.ctx.tools.restrict({allow: names})});
+    this.limits.set(agent, {signature, dispose: agent.ctx.tools.restrict(filter)});
   }
   /** Registering a section is what tells the Session's prompt to reassemble. */
   private applyInstructions(text: string): void {
@@ -57,8 +75,9 @@ export class InstalledPackageRuntime {
   }
   reconcile(): Promise<void> {
     const operation = this.tail.catch(() => {}).then(async () => {
-      const selected = (await this.source.list()).filter(row => row.enabled && row.approved && (row.hostScope !== 'environment' || row.permissions.tools));
-      this.managed = selected.some(row => row.hostScope === 'environment') ? await this.source.managed?.() : undefined;
+      const installations = await this.source.list();
+      const selected = installations.filter(row => row.enabled && row.approved && (row.hostScope !== 'environment' || row.permissions.tools));
+      this.managed = installations.some(row => row.enabled && row.approved && row.hostScope === 'environment' && row.permissions.sessions) ? await this.source.managed?.() : undefined;
       this.applyInstructions(this.managed?.instructions ?? '');
       for (const name of this.failed.keys()) if (!selected.some(row => row.name === name && authority(row) === this.failed.get(name))) this.failed.delete(name);
       for (const [name, row] of this.active) if (!selected.some(next => next.name === name && authority(next) === authority(row.installation))) await this.stopNow(name);

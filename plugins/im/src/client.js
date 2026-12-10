@@ -401,13 +401,15 @@ function QrPanel({status, busy, channel, t, onRefresh, onClose}) {
 function GeneralSettings({scope, presets, t}) {
   const form = useForm(scope, t);
   return h('section', {className: 'im-settings', 'aria-label': t('generalSettings')}, h('h3', null, t('generalSettings')),
-    h('form', {className: 'dim-botSettingsTabPanel', onSubmit: async event => {event.preventDefault(); await form.commit({webUrl:form.value.webUrl||new URL('.',document.baseURI).href});}},
+    h('form', {className: 'dim-botSettingsTabPanel', onSubmit: async event => {event.preventDefault(); await form.commit(form.value.nativeQuestions === true ? {webUrl:form.value.webUrl||new URL('.',document.baseURI).href} : {});}},
       presets.available() ? h(PresetSelect, {label: t('defaultPreset'), value: form.value.agentPreset, presets, disabled: form.busy, onChange: id => form.edit('agentPreset', id), t})
         : h(Field, {label: t('defaultPreset'), value: form.value.agentPreset || '', disabled: form.busy, onChange: value => form.edit('agentPreset', value)}),
       h('label', {className: 'im-checkbox'}, h('input', {type: 'checkbox', disabled: form.busy, checked: form.value.titlePrefix !== false, onChange: event => form.edit('titlePrefix', event.target.checked)}), t('titlePrefix')),
-      h(Field,{label:t('questionWebUrl'),value:form.value.webUrl||'',placeholder:new URL('.',document.baseURI).href,disabled:form.busy,onChange:value=>form.edit('webUrl',value)}),
-      h('p',{className:'im-description'},t('questionWebUrlHint')),
-      h('p', {className: 'im-description'}, t('newSessionsHint')), h('button', {type: 'submit', className: 'im-button', 'data-kind': 'primary', disabled: form.busy || !form.dirty && !!form.value.webUrl}, t('save'))),
+      h('label', {className: 'im-checkbox'}, h('input', {type: 'checkbox', disabled: form.busy, checked: form.value.nativeQuestions === true, onChange: event => form.edit('nativeQuestions', event.target.checked)}), t('nativeQuestions')),
+      h('p', {className: 'im-description'}, t('nativeQuestionsHint')),
+      form.value.nativeQuestions === true ? h(Field,{label:t('questionWebUrl'),value:form.value.webUrl||'',placeholder:new URL('.',document.baseURI).href,disabled:form.busy,onChange:value=>form.edit('webUrl',value)}) : null,
+      form.value.nativeQuestions === true ? h('p',{className:'im-description'},t('questionWebUrlHint')) : null,
+      h('p', {className: 'im-description'}, t('newSessionsHint')), h('button', {type: 'submit', className: 'im-button', 'data-kind': 'primary', disabled: form.busy || !form.dirty && (form.value.nativeQuestions !== true || !!form.value.webUrl)}, t('save'))),
     h('details', {className: 'im-about'}, h('summary', null, t('setupHelp')), h('p', {className: 'im-description'}, t('permissions')), h('p', {className: 'im-description'}, t('botsHint'))),
     h(Notice, {error: true}, form.error), h(Notice, null, form.message));
 }

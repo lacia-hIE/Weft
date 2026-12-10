@@ -33,7 +33,7 @@ export function questionText(row, webUrl) {
 export class ImQuestions {
   constructor(bridge, table) {
     this.bridge = bridge; this.table = table; this.syncs = new Map();
-    this.enabled=typeof bridge.ctx.sessionController.questions==='function'&&typeof bridge.ctx.sessionController.answerQuestion==='function';
+    this.enabled=bridge.config?.nativeQuestions===true&&typeof bridge.ctx.sessionController.questions==='function'&&typeof bridge.ctx.sessionController.answerQuestion==='function';
   }
   waiting(chatKey) {return this.enabled&&[...this.table.entries()].some(([,row])=>row.chatKey===chatKey&&!row.closed&&row.available!==false);}
   matches(chatKey,sender,replyTo) {return this.enabled&&[...this.table.entries()].some(([,row])=>row.chatKey===chatKey&&row.sender===sender&&row.receipts?.includes(replyTo));}
@@ -118,7 +118,7 @@ export class ImQuestions {
   async receive(message) {
     const bridge = this.bridge, chatKey = `${message.channel}:${message.conversation}`, text = message.text.trim();
     if(!this.enabled){
-      if(/^\/(answer|questions)\b/i.test(text)){await bridge.send(message.channel,message.target,'当前宿主尚未提供 IM 原生提问接口，请更新 Weft 后使用。');return true;}
+      if(/^\/(answer|questions)\b/i.test(text)){await bridge.send(message.channel,message.target,bridge.config?.nativeQuestions===true?'当前宿主尚未提供 IM 原生提问接口，请更新 Weft 后使用。':'IM 会话已关闭原生提问工具，Agent 会直接回复提问，请直接发送消息回答。');return true;}
       return false;
     }
     const explicit = /^\/answer\s+([a-f0-9]{12})\s+([\s\S]+)$/i.exec(text), listing = /^\/questions\s*$/i.test(text);

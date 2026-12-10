@@ -50,7 +50,7 @@ function fixture(){
   let events:any[]=[{type:'turn/start'},{type:'user/message',data:{source:{kind:'user',rpcId:'prompt-1'}}},
     {type:'user/message',data:{source:{kind:'runtime-context'}}},{type:'user/message',data:{source:{kind:'time-context'}}},
     {type:'tool/call',data:{name:'ask_user_question',callId:'call-1'}}];
-  const bridge:any={closed:false,config:{webUrl:'https://weft.test/v1/tenants/owner/environments/default/native/'},channels:new Map([['bot',{}]]),conversations,
+  const bridge:any={closed:false,config:{nativeQuestions:true,webUrl:'https://weft.test/v1/tenants/owner/environments/default/native/'},channels:new Map([['bot',{}]]),conversations,
     ctx:{sessionController:{questions:async()=>pending,page:async()=>({records:events.map(event=>({event}))}),answerQuestion:async(input:any)=>{answers.push(input);pending=[];return true}}},
     async send(_channel:string,target:any,text:string){sent.push({target,text});return ['sent-'+sent.length]},async stopActivity(){},async updateCard(){},startActivity(){},follow(){}};
   const service=new ImQuestions(bridge,records);
@@ -115,4 +115,13 @@ test('a Host without the question capability keeps ordinary IM messages availabl
   const service=new ImQuestions(f.bridge,f.records);await service.sync('session-a');
   assert.equal(await service.receive(f.message('An ordinary message')),false);
   assert.equal(await service.receive(f.message('/questions')),true);assert.match(f.sent.at(-1)!.text,/更新 Weft/);
+});
+
+test('IM questions stay disabled by default unless nativeQuestions is enabled',async()=>{
+  const f=fixture();delete f.bridge.config.nativeQuestions;
+  const service=new ImQuestions(f.bridge,f.records);await service.sync('session-a');
+  assert.equal(f.sent.length,0);
+  assert.equal(await service.receive(f.message('2')),false);
+  assert.equal(await service.receive(f.message('/questions')),true);
+  assert.match(f.sent.at(-1)!.text,/直接回复提问/);
 });

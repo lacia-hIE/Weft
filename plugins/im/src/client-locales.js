@@ -1,4 +1,5 @@
 export const zh = {
+  nativeQuestions: '在 IM 会话中启用原生提问工具（ask_user_question）', nativeQuestionsHint: '默认关闭：IM 会话将移除 ask_user_question 工具，Agent 会直接通过聊天回复向你提问，你只需自然回复即可，不会因回复格式不匹配卡住会话。开启后会恢复结构化提问卡片与 /answer 回复流程。',
   questionWebUrl:'提问的网页入口', questionWebUrlHint:'可填写当前环境的公开网页地址。保存通用设置时会自动采用当前地址，提问消息将附带网页回答入口。',
   email: '邮箱', emailEmptyTitle: '连接你的邮箱', emailTransport: 'IMAP 收信 · SMTP 回信',
   emailMissing: '请填写邮箱地址、IMAP / SMTP 服务器和密码或授权码。',
@@ -70,6 +71,7 @@ export const zh = {
   setupHelp: '接入说明', permissions: '插件需要浏览器模块、外部网络、Webhook 路由、持久存储、会话管理和环境后台权限。', botsHint: '每个渠道可以接入多个机器人，各自有独立的凭据、连接、设置和会话。三个渠道均支持扫码；飞书和 QQ 也支持凭据与 HTTP 回调接入，每个机器人有自己的回调地址。',
 };
 export const en = {
+  nativeQuestions: 'Enable ask_user_question tool in IM sessions', nativeQuestionsHint: 'Disabled by default: IM sessions remove the ask_user_question tool so the Agent asks directly in chat replies and you can answer naturally without stalling the turn. Enable to restore structured question prompts and /answer replies.',
   questionWebUrl:'Web link for questions', questionWebUrlHint:'Use this environment’s public web address. Saving general settings uses the current address when empty and adds a web answer link to question messages.',
   email: 'Email', emailEmptyTitle: 'Connect your mailbox', emailTransport: 'IMAP inbox · SMTP replies',
   emailMissing: 'Enter the email address, IMAP/SMTP servers and passwords or app passwords.',

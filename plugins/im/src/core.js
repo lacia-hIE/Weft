@@ -17,18 +17,21 @@ const MAX_FOLLOW_FAILURES = 6;
 /** Stop retrying streams that repeatedly time out without producing live progress. */
 const MAX_IDLE_RETRIES = 2;
 
-const HELP = [
-  '可用命令：',
-  '/new 开始一个新会话',
-  '/stop 停止当前回复',
-  '/automations 查看本聊天的自动化通知',
-  '/notify <任务 ID> 将任务通知绑定到本聊天',
-  '/notify <任务 ID> off 关闭本聊天的该任务通知',
-  '/steer <内容> 向当前任务补充指令',
-  '/questions 查看等待你回答的问题',
-  '/answer <提问编号> <答案> 回答指定问题',
-  '/help 显示本帮助',
-].join('\n');
+const IM_DIRECT_REPLY_INSTRUCTIONS = 'This session is connected to an IM chat. When you need confirmation, clarification, or a choice from the user, ask directly in your reply and wait for the user\'s next message.';
+
+function helpText(nativeQuestions) {
+  return [
+    '可用命令：',
+    '/new 开始一个新会话',
+    '/stop 停止当前回复',
+    '/automations 查看本聊天的自动化通知',
+    '/notify <任务 ID> 将任务通知绑定到本聊天',
+    '/notify <任务 ID> off 关闭本聊天的该任务通知',
+    '/steer <内容> 向当前任务补充指令',
+    ...(nativeQuestions ? ['/questions 查看等待你回答的问题', '/answer <提问编号> <答案> 回答指定问题'] : []),
+    '/help 显示本帮助',
+  ].join('\n');
+}
 
 /** Text of a message's text blocks. */
 function textOf(message) {
@@ -69,11 +72,13 @@ class ImBridge {
   constructor(ctx, config) {
     this.ctx = ctx;
     this.config = config ?? {};
+    this.nativeQuestions = this.config.nativeQuestions === true;
     this.channels = new Map();
     this.followers = new Map();
     this.activities = new Map();
     this.inbound = new Map();
     this.fileSends = new Map();
+    this.configuredSessions = new Set();
     this.closed = false;
     ctx.effect(() => () => {this.closed = true;}, 'dsh-im bridge lifetime');
     this.ready = ctx.storageDomain.open(DOMAIN).then(async domain => {
@@ -92,9 +97,31 @@ class ImBridge {
       for (const [key, row] of this.conversations.entries()) if (row.pending?.length || (row.notified ?? -1) > row.delivered) this.follow(key);
       // Bindings from before turn notifications start syncing at their first notified turn.
       for (const [key, row] of this.conversations.entries()) void this.watch(key, row.sessionId);
-      queueMicrotask(() => {void this.ready.then(async () => {for (const sessionId of new Set([...this.conversations.entries()].map(([, row]) => row.sessionId))) await this.questions.sync(sessionId);}).catch(error => console.warn('dsh-im question recovery:', String(error)));});
+      // Keep IM chat sessions aligned with the ask_user_question policy (including existing chats).
+      for (const [, row] of this.conversations.entries()) if (!row.automation) void this.syncSessionPolicy(row.sessionId);
+      if (this.questions.enabled) queueMicrotask(() => {void this.ready.then(async () => {for (const sessionId of new Set([...this.conversations.entries()].map(([, row]) => row.sessionId))) await this.questions.sync(sessionId);}).catch(error => console.warn('dsh-im question recovery:', String(error)));});
     });
     void this.ready.catch(() => {});
+  }
+
+  /** Hide ask_user_question in IM chat sessions by default so the model asks directly in chat replies. */
+  async syncSessionPolicy(sessionId) {
+    if (!this.ctx.weftManagedSessions) return;
+    try {
+      if (this.nativeQuestions) {
+        await this.ctx.weftManagedSessions.release(sessionId);
+        this.configuredSessions.delete(sessionId);
+      } else {
+        await this.ctx.weftManagedSessions.configure(sessionId, {
+          instructions: IM_DIRECT_REPLY_INSTRUCTIONS,
+          tools: [],
+          deny: ['ask_user_question'],
+        });
+        this.configuredSessions.add(sessionId);
+      }
+    } catch (error) {
+      console.warn(`dsh-im session policy ${sessionId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /**
@@ -108,7 +135,7 @@ class ImBridge {
     void this.ready.then(() => {
       if (this.closed || this.channels.get(name) !== channel) return;
       for (const [key, row] of this.conversations.entries()) if (row.channel === name && row.pending?.length && this.followers.has(key)) this.startActivity(key);
-      for (const sessionId of new Set([...this.conversations.entries()].filter(([,row])=>row.channel===name).map(([,row])=>row.sessionId))) void this.questions.sync(sessionId).catch(()=>{});
+      if (this.questions.enabled) for (const sessionId of new Set([...this.conversations.entries()].filter(([,row])=>row.channel===name).map(([,row])=>row.sessionId))) void this.questions.sync(sessionId).catch(()=>{});
     });
     return () => {if (this.channels.get(name) === channel) this.channels.delete(name);};
   }
@@ -219,6 +246,10 @@ class ImBridge {
       await this.stopActivity(key);
       await this.conversations.delete(key);
       await this.ctx.weftSessionEvents.unwatch(row.sessionId).catch(() => {});
+      if (!row.automation) {
+        this.configuredSessions.delete(row.sessionId);
+        await this.ctx.weftManagedSessions?.release(row.sessionId).catch(() => {});
+      }
     }
     for (const [sessionId, route] of this.sessionRoutes.entries()) if (route.channel === channel) {await this.sessionRoutes.delete(sessionId); await this.ctx.weftSessionEvents.unwatch(sessionId).catch(() => {});}
     for (const [id, route] of this.taskRoutes.entries()) if (route.channel === channel) await this.taskRoutes.delete(id);
@@ -281,7 +312,7 @@ class ImBridge {
       return 'command';
     }
     let row = this.conversations.get(key);
-    if (command === 'help') {await this.send(message.channel, message.target, HELP); return 'command';}
+    if (command === 'help') {await this.send(message.channel, message.target, helpText(this.nativeQuestions)); return 'command';}
     if (command === 'stop') {
       if (row) await this.ctx.sessionController.cancel({sessionId: row.sessionId});
       await this.stopActivity(key);
@@ -299,6 +330,7 @@ class ImBridge {
         }
         created = await this.ctx.sessionController.create({cwd: channel.workspace || '/workspace', ...(preset ? {agentPreset: preset} : {}), ...(channel.permissionPreset ? {permissionPreset: channel.permissionPreset} : {})});
         if (channel.modelSelection) await this.ctx.sessionController.selectModel({sessionId: created.sessionId, ...channel.modelSelection});
+        await this.syncSessionPolicy(created.sessionId);
       } catch {
         await this.send(message.channel, message.target, '无法创建新会话，请管理员检查工作区、Agent Preset、权限模式、模型与思考强度设置。已有会话保持可用。');
         return 'failed';
@@ -365,6 +397,7 @@ class ImBridge {
         if (uploaded.imageError) parts.push({type: 'text', text: uploaded.imageError});
       }
       const prompt = enhanceContextContent(replyPrefix + (content || (parts.length ? '请查看附件。' : '')), captured);
+      if (!this.nativeQuestions && !this.configuredSessions.has(row.sessionId)) await this.syncSessionPolicy(row.sessionId);
       this.startActivity(key);
       await this.ctx.sessionController.prompt({sessionId: row.sessionId, requestId: id, mode, content: [{type: 'text', text: prompt}, ...parts]});
     } catch (error) {
@@ -434,7 +467,7 @@ class ImBridge {
   /** A hint only: the cursor decides what is delivered, so repeats and losses are harmless. */
   async turnEnded({sessionId, seq}) {
     await this.ready;
-    await this.questions.sync(sessionId).catch(error=>console.warn('dsh-im question state:',String(error)));
+    if (this.questions.enabled) await this.questions.sync(sessionId).catch(error=>console.warn('dsh-im question state:',String(error)));
     await this.refreshRoutes();
     for (const [key, row] of [...this.conversations.entries()]) {
       if (row.sessionId !== sessionId || seq <= row.delivered) continue;
@@ -593,11 +626,12 @@ class ImBridge {
 // The bundle's own service: sibling entries inject it, the Host does not provide it.
 export const name = 'dsh-im-core';
 export const provide = 'im';
-export const inject = ['sessionController', 'storageDomain', 'weftSessionEvents', 'fs', 'tools'];
+export const inject = ['sessionController', 'storageDomain', 'weftSessionEvents', 'weftManagedSessions', 'fs', 'tools'];
 export const Config = Schema.object({
   webUrl: Schema.string().default('').description('This environment’s public Weft web address, used only for question links.'),
   agentPreset: Schema.string().description('Agent preset for new conversations; the environment default when empty.'),
   titlePrefix: Schema.boolean().default(true).description('Label automatic titles of new Sessions with their channel.'),
+  nativeQuestions: Schema.boolean().default(false).description('Allow ask_user_question cards in IM sessions instead of asking directly in chat replies.'),
 });
 export function apply(ctx, config) {
   const bridge = new ImBridge(ctx, config);
