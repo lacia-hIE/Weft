@@ -100,19 +100,25 @@ export class NativeEventHub {
 
   open(signal: AbortSignal): AsyncIterable<RemoteEventDownlinkFrame> {
     const clientId = crypto.randomUUID() as RemoteEventClientId;
-    return this.stream.open(signal, () => ({type: 'ready', clientId, host: {home: '/workspace'}}), push => {
-      this.clients.set(clientId, push);
-      for (const waterfall of this.pending.values()) this.deliver(waterfall, clientId, push);
-      return () => {
-        this.clients.delete(clientId);
-        for (const waterfall of this.pending.values()) waterfall.deliveries.delete(clientId);
-      };
-    });
+    return this.stream.open(signal, () => ({type: 'ready', clientId, host: {home: '/workspace'}}), push => this.attach(clientId, push));
+  }
+
+  /** Register a direct push sink (including a hibernated WebSocket restored after eviction). */
+  attach(clientId: RemoteEventClientId, push: (frame: RemoteEventDownlinkFrame) => void): () => void {
+    if (this.clients.size >= 32) throw new RemoteError('gateway/internal', 'Too many event observers', {});
+    this.clients.set(clientId, push);
+    for (const waterfall of this.pending.values()) this.deliver(waterfall, clientId, push);
+    return () => {
+      if (this.clients.get(clientId) !== push) return;
+      this.clients.delete(clientId);
+      for (const waterfall of this.pending.values()) waterfall.deliveries.delete(clientId);
+    };
   }
 
   emit(event: string, args: readonly unknown[]): void {
+    if (!isRemoteJsonValue(args)) throw new Error('Native notification must be lossless JSON');
     const frame: RemoteEventEmitFrame = {type: 'emit', event, args};
-    this.stream.emit(frame);
+    for (const push of [...this.clients.values()]) push(frame);
   }
 
   /** Forward one Agent-scoped waterfall; the promise settles with the first client outcome. */

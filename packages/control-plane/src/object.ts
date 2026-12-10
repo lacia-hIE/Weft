@@ -45,7 +45,7 @@ import { credentialRefFor, type EnvironmentModels } from '../../native-models/sr
 import { ScriptedAdapter } from '../../harness-runtime/src/scripted-adapter.ts';
 import { EnvironmentDeepSeekFiles, EnvironmentUploadIndex } from '../../model-provider/src/files.ts';
 import type { BundleInfo } from '@deepseek-ai/dsh-plugin-manager/types';
-import type { RemoteEventResult } from '@weft/upstream/packages/api/gateway/src/stream-protocol.ts';
+import type { RemoteEventClientId, RemoteEventResult } from '@weft/upstream/packages/api/gateway/src/stream-protocol.ts';
 
 /** Official Agent-scoped waterfalls that the environment forwards to its clients. */
 const remoteEventResultSchema = z.object({
@@ -1314,11 +1314,17 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
     super(ctx, env);
     this.ctx=lifecycle.state(this.ctx);ctx=this.ctx;
     this.lifecycle=lifecycle;
-    this.nativeSockets = new NativeSocketStreams(ctx);
+    this.nativeSockets = new NativeSocketStreams(ctx, lifecycle.mode === 'active' ? {
+      restore: (_socket, attachment, send) => {
+        if (attachment.kind !== 'native-events') return undefined;
+        try {return this.nativeEvents.attach(attachment.clientId as RemoteEventClientId, frame => {send(frame);});}
+        catch {return undefined;}
+      },
+    } : undefined);
     if(lifecycle.mode==='deleted'){lifecycle.finishBoot();return;}
     // Every environment-owned record is local; activation never waits for D1.
     environmentScopeOf(ctx.id.name);
-    void ctx.blockConcurrencyWhile(async () => {
+    const ready = ctx.blockConcurrencyWhile(async () => {
       // Sessions belong to this environment alone: their index lives in the object's own storage.
       this.sessionRecords = new DurableSessionIndex<SessionRecord>(ctx.storage.sql);
       this.settingsDocuments = new DurableSettingsDocuments(ctx.storage, this.configWrites);
@@ -1338,7 +1344,7 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
     );
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS weft_harness_home (id INTEGER PRIMARY KEY CHECK (id = 1), anonymous_user_id TEXT NOT NULL)');
     lifecycle.finishBoot();
-    if(lifecycle.mode==='active')this.ctx.waitUntil(Promise.resolve().then(()=>this.reconcileEnvironmentPackages(environmentScopeOf(this.ctx.id.name))));
+    if(lifecycle.mode==='active')this.ctx.waitUntil(ready.then(()=>this.reconcileEnvironmentPackages(environmentScopeOf(this.ctx.id.name))));
   }
   /** This environment's harness home facts, minting its random anonymous id on first use. */
   async nativeHarnessHome(scope: ControlScope): Promise<HarnessHomeFacts> {
@@ -1436,7 +1442,18 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
       if (socket) return this.nativeSockets.open(source, abort, value => codec.parse(value));
       return remoteStream(source, abort, value => codec.parse(value));
     }
-    const source = body.operation === 'native-events' ? this.nativeEvents.open(abort.signal) : this.workspaces(body.scope).follow(abort.signal);
+    if (body.operation === 'native-events') {
+      if (socket) {
+        const clientId = crypto.randomUUID() as RemoteEventClientId;
+        return this.nativeSockets.openPersistent(
+          {kind: 'native-events', clientId},
+          {type: 'ready', clientId, host: {home: '/workspace'}},
+          send => this.nativeEvents.attach(clientId, frame => {send(frame);}),
+        );
+      }
+      return remoteStream(this.nativeEvents.open(abort.signal), abort);
+    }
+    const source = this.workspaces(body.scope).follow(abort.signal);
     return socket ? this.nativeSockets.open(source, abort) : remoteStream(source, abort);
   }
   private latest(agentId: string): AgentRevision | undefined {
@@ -1751,7 +1768,7 @@ export function controlFor(env: HarnessEnvironment, scope: ControlScope) {
 
 /** Tenant catalogue only; every Harness runs in an EnvironmentDO. */
 /** How soon a networked environment Host is re-activated after this object restarts. */
-const PACKAGE_WATCHDOG_MS = 300_000;
+const PACKAGE_WATCHDOG_MS = 1_800_000;
 export class TenantDO extends DurableObject<TenantEnvironment> {
   private copyWork: Promise<void> | undefined;
   private readonly localRelay:LocalHostRelay;

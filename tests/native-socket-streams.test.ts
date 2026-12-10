@@ -89,15 +89,24 @@ test('native passive WebSockets deliver live journals and restore a fresh genera
     const events = await open('$events', {});
     const ready = await events.next<{type: string; clientId: string}>();
     assert.equal(ready.type, 'ready');
+    const envFeeds = [];
     for (const endpoint of ['session/control', 'workspace/follow', 'remoteAccess/follow']) {
       const feed = await open(endpoint, {});
       assert.equal((await feed.next<{type: string}>()).type, 'baseline');
+      envFeeds.push(feed);
     }
+    let eventsClosed = false;
+    void events.closed.then(() => {eventsClosed = true;});
     await runtime.unsafeEvictDurableObject('alpha', 'EnvironmentDO', {name: JSON.stringify([DATA_LAYOUT_VERSION, 'environment', tenantId('alpha'), 'default']), webSockets: 'hibernate'});
     await api.call('session/list', {_request: {}});
-    assert.equal(await events.closed, 1012);
-    const nextEvents = await open('$events', {});
-    assert.notEqual((await nextEvents.next<{clientId: string}>()).clientId, ready.clientId);
+    for (const feed of envFeeds) assert.equal(await feed.closed, 1012, 'stateful environment feeds still restore a fresh baseline after hibernation');
+    assert.equal(eventsClosed, false, '$events stays connected across EnvironmentDO hibernation without forcing a client reconnect');
+    await api.call<SessionCreateValue>('session/create', {request: {sessionId: 'after-env-hibernation'}});
+    const liveEvent = await events.next<{type: string; event: string; args: unknown[]}>();
+    assert.equal(liveEvent.type, 'emit');
+    assert.equal(liveEvent.event, 'api-session/added');
+    assert.match(JSON.stringify(liveEvent.args), /after-env-hibernation/);
+    assert.equal(eventsClosed, false);
   } finally {for (const socket of sockets) socket.close(); await runtime.dispose();}
 });
 
@@ -117,6 +126,8 @@ test('passive socket upgrades preserve owner, origin, endpoint and paused-enviro
     const socket = response.webSocket!;
     const closed = new Promise<void>(resolve => socket.addEventListener('close', () => resolve()));
     socket.accept();
+    // Evict before suspend to verify re-attached persistent $events sockets are still closed on suspend.
+    await runtime.unsafeEvictDurableObject('alpha', 'EnvironmentDO', {name: JSON.stringify([DATA_LAYOUT_VERSION, 'environment', tenantId('alpha'), 'default']), webSockets: 'hibernate'});
     const pause = await runtime.dispatchFetch(url('alpha', base+'/lifecycle'), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({action: 'suspend'})});
     assert.equal(pause.status, 202);
     await closed;
