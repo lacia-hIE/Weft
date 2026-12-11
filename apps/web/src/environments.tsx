@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState, type ReactNode } from "react";
 import YAML from 'yaml';
 import { api, post, tenantPath } from "./api.ts";
-import { BrandWordmark, Button, DisclosureRow, FishLogo, Input, Menu, Modal, Tag, IconCodeOutlineRegular, IconPlusOutlineRegular, IconUserOutlineRegular } from "./runtime/primitives.ts";
+import { BrandWordmark, Button, DisclosureRow, FishLogo, ICON_SYMBOLS, Input, Menu, Modal, Tag, IconCodeOutlineRegular, IconPlusOutlineRegular, IconUserOutlineRegular } from "./runtime/primitives.ts";
 import {ConfigField} from '@weft/upstream/packages/client/ui-primitives/src/ConfigField.tsx';
 import type { EnvironmentRecord } from "../../../packages/control-plane/src/contracts.ts";
 import "./environments.css";
@@ -37,8 +37,36 @@ function syntaxError(text: string): string | undefined {
   } catch (error) {return error instanceof Error ? error.message : 'YAML 格式无效';}
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+const DROPPED_ICON_ATTRIBUTES = new Set(["width", "height", "xmlns", "class", "aria-hidden"]);
+
+/** Mount the ui-primitives SVG symbol sprite outside a Harness environment so product icons render. */
+function useIconSprite(): void {
+  useEffect(() => {
+    if (document.querySelector("svg[data-dsh-icon-sprite]")) return;
+    const sprite = document.createElementNS(SVG_NS, "svg");
+    sprite.setAttribute("aria-hidden", "true");
+    sprite.setAttribute("data-dsh-icon-sprite", "");
+    sprite.style.cssText = "position: absolute; width: 0; height: 0; overflow: hidden";
+    const parser = new DOMParser();
+    for (const [id, markup] of Object.entries(ICON_SYMBOLS)) {
+      const root = parser.parseFromString(markup, "image/svg+xml").documentElement;
+      const symbol = document.createElementNS(SVG_NS, "symbol");
+      for (const {name, value} of root.attributes) {
+        if (!DROPPED_ICON_ATTRIBUTES.has(name)) symbol.setAttribute(name, value);
+      }
+      symbol.id = id;
+      symbol.append(...[...root.childNodes].map(node => document.importNode(node, true)));
+      sprite.append(symbol);
+    }
+    document.body.insertBefore(sprite, document.body.firstChild);
+    return () => { sprite.remove(); };
+  }, []);
+}
+
 export function Environments({user}: {user: {id: string; email: string}}): ReactNode {
   useSystemTheme();
+  useIconSprite();
   const [environments, setEnvironments] = useState<EnvironmentRecord[]>();
   const [name, setName] = useState("");
   const [error, setError] = useState("");
@@ -134,7 +162,7 @@ export function Environments({user}: {user: {id: string; email: string}}): React
       <main className="home-main">
         <section className="home-intro">
           <div><h1>我的环境</h1><p>每个环境独立保存预设、插件、模型配置、会话与工作区。</p></div>
-          <div className="home-card-actions"><Button variant="outline" onClick={()=>setLocalDialog(null)}>连接本地 DSH</Button><Button variant="primary" icon={<IconPlusOutlineRegular size={16} />} onClick={() => setCreating(true)}>创建环境</Button></div>
+          <div className="home-intro-actions"><Button variant="outline" onClick={()=>setLocalDialog(null)}>连接本地 DSH</Button><Button variant="primary" icon={<IconPlusOutlineRegular size={16} />} onClick={() => setCreating(true)}>创建环境</Button></div>
         </section>
         <div className="home-list-heading"><h2>所有环境</h2>{environments && <span>{environments.length} 个环境</span>}</div>
         {error && <p className="home-error" role="alert">{error} <Button variant="ghost" size="sm" onClick={() => {setError(''); void load().catch(error => setError(String(error)));}}>重试</Button></p>}

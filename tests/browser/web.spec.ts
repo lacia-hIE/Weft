@@ -36,6 +36,8 @@ test('environment home shows the authenticated account and uses a native dialog 
   await page.goto('/');
   await expect(page.getByText(me.user.email,{exact:true})).toBeVisible();
   await expect(page.getByRole('heading',{name:'我的环境',exact:true})).toBeVisible();
+  await expect(page.locator('svg[data-dsh-icon-sprite] symbol#dsw-icon-user-outline-regular')).toHaveCount(1);
+  await expect(page.locator('svg[data-dsh-icon-sprite] symbol#dsw-icon-plus-outline-regular')).toHaveCount(1);
   await page.screenshot({path:testInfo.outputPath('environment-home-dark.png')});
   await page.getByRole('button',{name:'创建环境',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'创建环境',exact:true});
