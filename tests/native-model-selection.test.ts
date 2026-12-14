@@ -66,3 +66,83 @@ test('native model selection drives actual requests, persists intent and rejects
     assert.match(JSON.stringify(page), /deepseek-v4-pro → deepseek-flash/);
   } finally { await runtime.dispose(); await rm(directory, {recursive: true, force: true}); }
 });
+
+test('selectModel validates only the target provider credentials on cold and live sessions', {timeout: 90_000}, async () => {
+  const seen: {url: string; auth: string | null; model: string | undefined}[] = [];
+  const runtime = createRuntime(undefined, {
+    browser: true,
+    // Keep default deepseek-official without an API key (reproducing self-hosted third-party-only setup).
+    bindings: {MODEL_BACKEND: 'deepseek'},
+    outbound: async (request) => {
+      const parsed = await request.json() as {model?: string};
+      seen.push({url: request.url, auth: request.headers.get('authorization'), model: parsed.model});
+      const chunk = (delta: Record<string, unknown>, finish_reason: string | null = null) =>
+        `data: ${JSON.stringify({id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 1, model: parsed.model ?? 'third-party-a', choices: [{index: 0, delta, finish_reason}]})}\n\n`;
+      return new Response(
+        chunk({role: 'assistant', content: 'third-party reply'}) + chunk({}, 'stop') + 'data: [DONE]\n\n',
+        {headers: {'content-type': 'text/event-stream'}},
+      );
+    },
+  });
+  const api = nativeClient(() => runtime);
+  try {
+    await api.call('credentials/set', {ref: 'PROVIDER_A_KEY', value: 'key-a'});
+    await api.call('credentials/set', {ref: 'PROVIDER_B_KEY', value: 'key-b'});
+    await api.call('settings/update', {
+      ns: 'llm-pi-ai',
+      patch: {
+        providers: {
+          'provider-a': {displayName: 'Provider A', api: 'openai-completions', baseURL: 'https://provider-a.test/v1', apiKeyEnv: 'PROVIDER_A_KEY', models: [{id: 'model-a', name: 'Model A'}]},
+          'provider-b': {displayName: 'Provider B', api: 'openai-completions', baseURL: 'https://provider-b.test/v1', apiKeyEnv: 'PROVIDER_B_KEY', models: [{id: 'model-b', name: 'Model B'}]},
+          'provider-nokey': {displayName: 'Provider No Key', api: 'openai-completions', baseURL: 'https://provider-nokey.test/v1', apiKeyEnv: 'MISSING_PROVIDER_KEY', models: [{id: 'model-missing', name: 'Model Missing'}]},
+        },
+      },
+      expectedRevision: 0,
+    });
+
+    // 1. Cold session: default deepseek-official has no key, switching to configured provider-a succeeds.
+    await api.call('session/create', {request: {sessionId: 'third-party'}});
+    const coldSelected = await api.call<{selected: {provider: string; model: string}}>('session/selectModel', {
+      request: {sessionId: 'third-party', provider: 'provider-a', model: 'model-a'},
+    });
+    assert.deepEqual(coldSelected.selected, {provider: 'provider-a', model: 'model-a'});
+
+    // 2. Missing target provider credentials returns session/provider-credentials-unavailable (not gateway/internal).
+    const coldMissing = await api.raw('session/selectModel', {
+      request: {sessionId: 'third-party', provider: 'provider-nokey', model: 'model-missing'},
+    });
+    assert.equal(coldMissing.result.ok, false);
+    assert.equal(coldMissing.result.error?.code, 'session/provider-credentials-unavailable');
+
+    // 3. Start the live Host with a turn on provider-a, then remove provider-a's key and switch to provider-b.
+    await api.call('session/prompt', {
+      request: {sessionId: 'third-party', requestId: randomUUID(), mode: 'queue', content: [{type: 'text', text: 'hello a'}]},
+    });
+    const turnA = await runtime.dispatchFetch(url('alpha', `/v1/tenants/${tenantId('alpha')}/environments/default/sessions/third-party/events`));
+    assert.equal(turnA.status, 200);
+    assert.equal(seen.at(-1)?.url, 'https://provider-a.test/v1/chat/completions');
+    assert.equal(seen.at(-1)?.auth, 'Bearer key-a');
+
+    await api.call('credentials/unset', {ref: 'PROVIDER_A_KEY'});
+    const liveMissing = await api.raw('session/selectModel', {
+      request: {sessionId: 'third-party', provider: 'provider-nokey', model: 'model-missing'},
+    });
+    assert.equal(liveMissing.result.ok, false);
+    assert.equal(liveMissing.result.error?.code, 'session/provider-credentials-unavailable');
+
+    const liveSelected = await api.call<{selected: {provider: string; model: string}}>('session/selectModel', {
+      request: {sessionId: 'third-party', provider: 'provider-b', model: 'model-b'},
+    });
+    assert.deepEqual(liveSelected.selected, {provider: 'provider-b', model: 'model-b'});
+
+    await api.call('session/prompt', {
+      request: {sessionId: 'third-party', requestId: randomUUID(), mode: 'queue', content: [{type: 'text', text: 'hello b'}]},
+    });
+    const turnB = await runtime.dispatchFetch(url('alpha', `/v1/tenants/${tenantId('alpha')}/environments/default/sessions/third-party/events`));
+    assert.equal(turnB.status, 200);
+    assert.equal(seen.at(-1)?.url, 'https://provider-b.test/v1/chat/completions');
+    assert.equal(seen.at(-1)?.auth, 'Bearer key-b');
+  } finally {
+    await runtime.dispose();
+  }
+});

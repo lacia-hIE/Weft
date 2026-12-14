@@ -142,3 +142,99 @@ test('self-hosted Access domains verify RS256 assertions with a custom team doma
     assert.equal((await runtime.dispatchFetch(url('anonymous', '/v1/me'), {headers: {'cf-access-jwt-assertion': wrongIssuer}})).status, 401);
   } finally {await runtime.dispose();}
 });
+
+test('inline ACCESS_JWKS verifies RS256 assertions with zero outbound requests and WEFT_PUBLIC_ORIGIN restores TLS-terminated same-origin checks', async () => {
+  const selfHostedDomain = 'dash.intranet.example';
+  const selfHostedIssuer = `https://${selfHostedDomain}`;
+  const publicOrigin = 'https://anonymous.local';
+  let outboundCalls = 0;
+  const runtime = createRuntime(undefined, {
+    bindings: {
+      ACCESS_TEAM_DOMAIN: selfHostedDomain,
+      ACCESS_JWKS: JSON.stringify({keys: [publicKey]}),
+      WEFT_PUBLIC_ORIGIN: publicOrigin,
+    },
+    outbound: async () => {
+      outboundCalls++;
+      throw new Error('Inline ACCESS_JWKS must never perform outbound JWKS fetches');
+    },
+  });
+  try {
+    const token = await assertion({iss: selfHostedIssuer});
+    const me = await runtime.dispatchFetch(url('anonymous', '/v1/me'), {
+      headers: {'cf-access-jwt-assertion': token},
+    });
+    assert.equal(me.status, 200, await me.clone().text());
+    const {tenantId: resolvedTenant} = await me.json() as {tenantId: string};
+    assert.equal(outboundCalls, 0);
+
+    // Wrong issuer or forged signature is still rejected under inline JWKS.
+    const wrongIssuer = await assertion({iss: 'https://other.intranet.example'});
+    assert.equal((await runtime.dispatchFetch(url('anonymous', '/v1/me'), {headers: {'cf-access-jwt-assertion': wrongIssuer}})).status, 401);
+    const wrongKey = await assertion({iss: selfHostedIssuer}, attacker.privateKey);
+    assert.equal((await runtime.dispatchFetch(url('anonymous', '/v1/me'), {headers: {'cf-access-jwt-assertion': wrongKey}})).status, 401);
+
+    // Same-origin POST behind TLS-terminating Ingress (internal http:// + browser Origin: https://) succeeds.
+    const rpcPath = `/v1/tenants/${resolvedTenant}/environments/default/native/api/settings/describe`;
+    const body = JSON.stringify({type: 'client-request', rpcId: 'same-origin-tls', method: 'settings/describe', payload: {args: {}}});
+    const okPost = await runtime.dispatchFetch(url('anonymous', rpcPath), {
+      method: 'POST',
+      headers: {'content-type': 'application/json', origin: publicOrigin, 'cf-access-jwt-assertion': token},
+      body,
+    });
+    assert.equal(okPost.status, 200, await okPost.clone().text());
+
+    // Cross-origin Origin header is still rejected with 403.
+    const crossOrigin = await runtime.dispatchFetch(url('anonymous', rpcPath), {
+      method: 'POST',
+      headers: {'content-type': 'application/json', origin: 'https://evil.example', 'cf-access-jwt-assertion': token},
+      body,
+    });
+    assert.equal(crossOrigin.status, 403);
+
+    // WebSocket upgrade behind TLS-terminating Ingress succeeds when host matches WEFT_PUBLIC_ORIGIN.
+    const wsPayload = encodeURIComponent(JSON.stringify({args: {}}));
+    const ws = await runtime.dispatchFetch(url('anonymous', `/v1/tenants/${resolvedTenant}/environments/default/native/sockets/$events?payload=${wsPayload}`), {
+      headers: {upgrade: 'websocket', origin: publicOrigin, 'cf-access-jwt-assertion': token},
+    });
+    assert.equal(ws.status, 101, ws.status === 101 ? '' : await ws.text());
+    ws.webSocket?.accept();
+    ws.webSocket?.close();
+    assert.equal(outboundCalls, 0);
+  } finally {await runtime.dispose();}
+
+  // When WEFT_PUBLIC_ORIGIN names a different host, internal http:// is not rewritten and Origin mismatches return 403.
+  const mismatched = createRuntime(undefined, {
+    bindings: {
+      ACCESS_TEAM_DOMAIN: selfHostedDomain,
+      ACCESS_JWKS: JSON.stringify({keys: [publicKey]}),
+      WEFT_PUBLIC_ORIGIN: 'https://other.intranet.example',
+    },
+  });
+  try {
+    const token = await assertion({iss: selfHostedIssuer});
+    const me = await mismatched.dispatchFetch(url('anonymous', '/v1/me'), {headers: {'cf-access-jwt-assertion': token}});
+    const {tenantId: resolvedTenant} = await me.json() as {tenantId: string};
+    const rpcPath = `/v1/tenants/${resolvedTenant}/environments/default/native/api/settings/describe`;
+    const rejected = await mismatched.dispatchFetch(url('anonymous', rpcPath), {
+      method: 'POST',
+      headers: {'content-type': 'application/json', origin: 'https://other.intranet.example', 'cf-access-jwt-assertion': token},
+      body: JSON.stringify({type: 'client-request', rpcId: 'mismatch-host', method: 'settings/describe', payload: {args: {}}}),
+    });
+    assert.equal(rejected.status, 403);
+  } finally {await mismatched.dispose();}
+});
+
+test('malformed or private-key inline ACCESS_JWKS fails closed with 503', async () => {
+  for (const bad of ['{not-json', JSON.stringify({keys: []}), JSON.stringify({keys: [{...publicKey, d: 'private-secret'}]})]) {
+    const runtime = createRuntime(undefined, {
+      bindings: {ACCESS_TEAM_DOMAIN: 'dash.intranet.example', ACCESS_JWKS: bad},
+    });
+    try {
+      const token = await assertion({iss: 'https://dash.intranet.example'});
+      const response = await runtime.dispatchFetch(url('anonymous', '/v1/me'), {headers: {'cf-access-jwt-assertion': token}});
+      assert.equal(response.status, 503);
+      assert.equal((await response.json() as {code: string}).code, 'ACCESS_ASSERTION_UNAVAILABLE');
+    } finally {await runtime.dispose();}
+  }
+});

@@ -32,12 +32,15 @@ test('deployment configuration is portable, private, validated and required befo
     assert.throws(() => requireDeploymentConfig({...cloud, pluginBuilderImage: cloud.pluginBuilderImage!.replace(/:[a-f0-9]{12}$/, ':000000000000')}), /reviewed image tag/);
 
     // Self-hosted workerd platforms (e.g. Selvedge): optional AI/IMAGES, custom registry with port/digest, and custom Access domains.
+    const selfHostedJwks = {keys: [{kty: 'RSA', alg: 'RS256', use: 'sig', kid: 'k1', n: 'abc', e: 'AQAB'}]};
     const selfHosted = loadDeploymentConfig({env: {WEFT_DEPLOY_CONFIG: JSON.stringify({
       domain: 'weft.sub.workers.localhost',
+      publicOrigin: 'https://weft.sub.workers.localhost',
       accessAudience: 'b'.repeat(64),
       accessTeamDomain: 'dash.example.com:8443',
       accessIssuer: 'https://dash.example.com:8443',
       accessCertsUrl: 'https://weft.example.com/cdn-cgi/access/certs',
+      accessJwks: selfHostedJwks,
       databaseId: '00000000-0000-4000-8000-000000000002',
       workspaceImage: `registry.example.com:5000/account-1/${workspace}@sha256:${'c'.repeat(64)}`,
       pluginBuilderImage: `registry.example.com:5000/account-1/${builder}`,
@@ -49,6 +52,10 @@ test('deployment configuration is portable, private, validated and required befo
     assert.equal(selfHosted.enableImages, false);
     assert.throws(() => loadDeploymentConfig({env: {WEFT_DEPLOY_CONFIG: JSON.stringify({accessCertsUrl: 'https://user:pass@example.com/certs'})}, filename}), /accessCertsUrl/);
     assert.throws(() => loadDeploymentConfig({env: {WEFT_DEPLOY_CONFIG: JSON.stringify({accessTeamDomain: 'https://dash.example.com'})}, filename}), /accessTeamDomain/);
+    assert.throws(() => loadDeploymentConfig({env: {WEFT_DEPLOY_CONFIG: JSON.stringify({publicOrigin: 'http://weft.example.com'})}, filename}), /publicOrigin/);
+    assert.throws(() => loadDeploymentConfig({env: {WEFT_DEPLOY_CONFIG: JSON.stringify({publicOrigin: 'https://weft.example.com/path'})}, filename}), /publicOrigin/);
+    assert.throws(() => loadDeploymentConfig({env: {WEFT_DEPLOY_CONFIG: JSON.stringify({accessJwks: {keys: []}})}, filename}), /accessJwks/);
+    assert.throws(() => loadDeploymentConfig({env: {WEFT_DEPLOY_CONFIG: JSON.stringify({accessJwks: {keys: [{kty: 'RSA', n: 'a', e: 'b', d: 'secret'}]}})}, filename}), /accessJwks/);
 
     const wrangler = buildWranglerConfigs(selfHosted, {
       uiMain: '../v0/workers/ui/bundle/worker.js',
@@ -62,6 +69,8 @@ test('deployment configuration is portable, private, validated and required befo
     assert.equal((wrangler.main.containers as unknown[]).length, 4);
     assert.equal((wrangler.main.vars as Record<string, string>).ACCESS_CERTS_URL, 'https://weft.example.com/cdn-cgi/access/certs');
     assert.equal((wrangler.main.vars as Record<string, string>).ACCESS_ISSUER, 'https://dash.example.com:8443');
+    assert.equal((wrangler.main.vars as Record<string, string>).ACCESS_JWKS, JSON.stringify(selfHostedJwks));
+    assert.equal((wrangler.main.vars as Record<string, string>).WEFT_PUBLIC_ORIGIN, 'https://weft.sub.workers.localhost');
 
     const cloudWrangler = buildWranglerConfigs(cloud, {
       uiMain: '../v0/workers/ui/bundle/worker.js',

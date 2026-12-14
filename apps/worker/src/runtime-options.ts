@@ -107,16 +107,18 @@ export async function sessionRuntime(env: Env, storage: DurableObjectStorage, sc
     profileOverrides,
     profileEnablement,
     defaultModel: selection,
-    beforeAssembly: async () => {
+    beforeAssembly: async (targetProvider?: string) => {
       const updated = await (await control.nativeSessionContext(owner, context.revision)).json() as NativeSessionContext | {unchanged: true};
       if (!('unchanged' in updated)) context = updated;
       if (models) {
         models = context.models as EnvironmentModels;
         await commitModels?.(models);
         // Admission fails fast, before the turn queues, when the next route names a credential that is not set.
-        const ref = credentialRefFor(models, (activeAgent && currentModelSelection(activeAgent) || selection()).provider);
+        const provider = targetProvider ?? (activeAgent && currentModelSelection(activeAgent) || selection()).provider;
+        const ref = credentialRefFor(models, provider);
         if (ref !== undefined && !await credentialSet(ref)) throw new ModelConfigurationError('MODEL_NOT_CONFIGURED');
       }
+      if (targetProvider !== undefined) return;
       const next = context.loop;
       if (runtimeRoot) updateVolatile(runtimeRoot.agentLoop.config.maxParallelToolCalls, AgentLoop.Config({maxParallelToolCalls: next.maxParallelToolCalls}).maxParallelToolCalls);
       if (refreshSubagents) refreshSubagents(context.subagents as unknown as SubagentLimits);

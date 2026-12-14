@@ -42,7 +42,7 @@ export interface RuntimeOptions {
   mountTools?: (ctx: Context) => Promise<void>;
   setupAgent?: AgentSetup;
   agentLoop?: {maxParallelToolCalls: number};
-  beforeAssembly?: () => Promise<void>;
+  beforeAssembly?: (targetProvider?: string) => Promise<void>;
   defaultModel?: () => import('@deepseek-ai/dsh-agent').ModelSelection;
 }
 

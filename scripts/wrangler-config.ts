@@ -54,6 +54,8 @@ export function buildWranglerConfigs(
     ACCESS_TEAM_DOMAIN: config.accessTeamDomain ?? 'local.cloudflareaccess.com',
     ...(config.accessIssuer ? {ACCESS_ISSUER: config.accessIssuer} : {}),
     ...(config.accessCertsUrl ? {ACCESS_CERTS_URL: config.accessCertsUrl} : {}),
+    ...(config.accessJwks ? {ACCESS_JWKS: JSON.stringify(config.accessJwks)} : {}),
+    ...(config.publicOrigin ? {WEFT_PUBLIC_ORIGIN: config.publicOrigin} : {}),
     ...(config.autoUpgradeBundledPackages?.length
       ? {WEFT_AUTO_UPGRADE_BUNDLED_PACKAGES: config.autoUpgradeBundledPackages.join(',')}
       : {}),

@@ -13,15 +13,26 @@ const httpUrl = z.string().url().refine(value => {
   const url = new URL(value);
   return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password;
 });
+const publicOriginUrl = z.string().url().refine(value => {
+  const url = new URL(value);
+  return url.protocol === 'https:' && !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash && value === url.origin;
+});
+const PRIVATE_JWK_FIELDS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'] as const;
+const publicJwk = z.object({kty: z.string().min(1)}).passthrough().refine(
+  key => !PRIVATE_JWK_FIELDS.some(field => field in key),
+);
+const publicJwks = z.object({keys: z.array(publicJwk).min(1)}).strict();
 const registryImage = z.string().regex(/^[a-z0-9.-]+(?::\d{1,5})?(?:\/[a-z0-9._-]+)+\/weft-(?:workspace-shell|plugin-builder):[a-f0-9]{12}(?:@sha256:[a-f0-9]{64})?$/);
 const schema = z.object({
   workerName: name.default('weft'),
   uiWorkerName: name.default('weft-ui-assets'),
   domain: domain.optional(),
+  publicOrigin: publicOriginUrl.optional(),
   accessAudience: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   accessTeamDomain: hostPort.optional(),
   accessIssuer: httpUrl.optional(),
   accessCertsUrl: httpUrl.optional(),
+  accessJwks: publicJwks.optional(),
   databaseName: name.default('weft-config'),
   databaseId: z.uuid().optional(),
   artifactBucketName: name.default('weft-plugin-artifacts'),

@@ -6,7 +6,7 @@ import { createSessionReader } from '../../../packages/harness-runtime/src/sessi
 import { sessionRuntime } from './runtime-options.ts';
 import sessionRemote from '../../../.generated/official-remotes/packages/api/session-controller/typert.remote-client.js';
 import { remoteStream } from '../../../packages/harness-runtime/src/remote-stream.ts';
-import { HttpError, readJson, assertSameOrigin } from './http.ts';
+import { HttpError, readJson, applyPublicOrigin, assertSameOrigin } from './http.ts';
 import { handleWorkspaceRequest } from './workspace-http.ts';
 import { resolveEnvironmentRequest } from "./environment-http.ts";
 import { handleControlRequest } from './control-http.ts';
@@ -96,6 +96,8 @@ export interface Env extends ModelEnvironment {
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_ISSUER?: string;
   ACCESS_CERTS_URL?: string;
+  ACCESS_JWKS?: string | Record<string, unknown>;
+  WEFT_PUBLIC_ORIGIN?: string;
 }
 
 const agentBindingSchema = z.object({ id, revision: z.number().int().positive().optional() }).strict();
@@ -285,8 +287,9 @@ export class SessionDO extends DurableObject<Env> {
             || event.type === 'user/message' && event.data.source.kind === 'user-question-reply')
             this.ctx.waitUntil(this.notifyQuestionChanged(scope).catch(()=>{}));
         }
-      }, beforeAssembly: async () => {
-        await pluginsReady.promise; await runtime.options.beforeAssembly?.();
+      }, beforeAssembly: async (targetProvider?: string) => {
+        await pluginsReady.promise; await runtime.options.beforeAssembly?.(targetProvider);
+        if (targetProvider !== undefined) return;
         const live = this.nativeHost;
         const boundary = live?.ctx.agents.turnBoundaryOf(live.agent.session);
         const turn = String(boundary?.openTurnStartSeq ?? 'idle');
@@ -909,13 +912,18 @@ export class SessionDO extends DurableObject<Env> {
     if (!await this.nativeStatus(scope)) throw new RemoteError('session/not-found', 'Session not found', {sessionId: request.sessionId});
     const active = (await this.getReader()).activeRuntime();
     let value;
-    if (active?.ctx.get('llm')) value = await selectLiveHarnessModel(active.ctx, active.agent, request);
-    else value = await this.exclusive(async () => {
-      const stored = this.ctx.storage.sql.exec<{workspace_id: string; agent_document: string}>('SELECT workspace_id,agent_document FROM weft_session_config WHERE id=1').one();
-      const profile = JSON.parse(stored.agent_document) as AgentRevision;
-      const runtime = await sessionRuntime(this.observedEnvironment(scope), this.ctx.storage, scope, profile, stored.workspace_id, profile.spec.persona, true, await this.getReader(), {}, this.nativeCwd(scope.sessionId));
-      return selectHarnessModel(runtime.options, request);
-    });
+    try {
+      if (active?.ctx.get('llm')) value = await selectLiveHarnessModel(active.ctx, active.agent, request);
+      else value = await this.exclusive(async () => {
+        const stored = this.ctx.storage.sql.exec<{workspace_id: string; agent_document: string}>('SELECT workspace_id,agent_document FROM weft_session_config WHERE id=1').one();
+        const profile = JSON.parse(stored.agent_document) as AgentRevision;
+        const runtime = await sessionRuntime(this.observedEnvironment(scope), this.ctx.storage, scope, profile, stored.workspace_id, profile.spec.persona, true, await this.getReader(), {}, this.nativeCwd(scope.sessionId), false);
+        return selectHarnessModel(runtime.options, request);
+      });
+    } catch (error) {
+      if (error instanceof ModelConfigurationError && error.code === 'MODEL_NOT_CONFIGURED') throw new RemoteError('session/provider-credentials-unavailable', error.message, {});
+      throw error;
+    }
     await this.publishNativeSummary(scope);
     const owner = controlScope(scope.tenantId, scope.environmentId);
     if (persistDefault) await controlFor(this.env, owner).nativeSaveDefaultModel(owner, value.selected);
@@ -1389,6 +1397,7 @@ guardLifecycle(SessionDO,(owner,args)=>owner.lifecycleAdmit(args[0]));
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     try {
+      request = applyPublicOrigin(request, env.WEFT_PUBLIC_ORIGIN);
       let pathname = new URL(request.url).pathname;
       const hook = /^\/v1\/plugin-hooks\/([a-zA-Z0-9_-]{1,80})\/([a-zA-Z0-9_-]{1,80})\/([^/]{1,250})(\/.*)$/.exec(pathname);
       if (hook) {
@@ -1428,7 +1437,7 @@ export default {
       if (ctx.access && ctx.access.aud !== env.ACCESS_AUD) return accessDenied('ACCESS_AUDIENCE_MISMATCH');
       let assertionPrincipal;
       if (!ctx.access) {
-        try {assertionPrincipal = await authenticateAccessAssertion(request, env.ACCESS_AUD, env.ACCESS_TEAM_DOMAIN, {issuer: env.ACCESS_ISSUER, certsUrl: env.ACCESS_CERTS_URL});}
+        try {assertionPrincipal = await authenticateAccessAssertion(request, env.ACCESS_AUD, env.ACCESS_TEAM_DOMAIN, {issuer: env.ACCESS_ISSUER, certsUrl: env.ACCESS_CERTS_URL, jwks: env.ACCESS_JWKS as never});}
         catch (error) {
           if (!(error instanceof AccessAssertionUnavailable)) throw error;
           console.warn('weft.access.assertion.unavailable', {path: pathname});

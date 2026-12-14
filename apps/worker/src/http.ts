@@ -29,6 +29,24 @@ export class HttpError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
+export function applyPublicOrigin(request: Request, publicOrigin: string | undefined): Request {
+  if (!publicOrigin) return request;
+  let configured: URL, incoming: URL;
+  try {
+    configured = new URL(publicOrigin);
+    incoming = new URL(request.url);
+  } catch { return request; }
+  if (configured.protocol !== 'https:' || configured.username || configured.password || configured.pathname !== '/' || configured.search || configured.hash) {
+    return request;
+  }
+  // Restore the public HTTPS scheme only when TLS was terminated upstream for the exact configured host[:port].
+  if (incoming.protocol === 'http:' && incoming.host.toLowerCase() === configured.host.toLowerCase()) {
+    incoming.protocol = 'https:';
+    return new Request(incoming, request);
+  }
+  return request;
+}
+
 export function assertSameOrigin(request: Request): void {
   const origin = request.headers.get('origin');
   if ((origin && origin !== new URL(request.url).origin) || request.headers.get('sec-fetch-site') === 'cross-site') {

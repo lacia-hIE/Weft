@@ -61,6 +61,8 @@ cp deployment.example.json .weft/deployment.json
 | `workspaceImage`, `pluginBuilderImage` | 在自己的账号中发布的确切镜像地址，见下一节 |
 | `enableWorkersAi`, `enableImages` | 可选布尔值（默认 `true`）；部署到不含 Workers AI / Images 的自托管平台时设为 `false` |
 | `accessIssuer`, `accessCertsUrl` | 可选 URL；当自托管 Access 的 JWT `iss` 或 JWKS 地址不同于 `https://<accessTeamDomain>/cdn-cgi/access/certs` 时显式指定 |
+| `accessJwks` | 可选公钥 JWKS 对象（`{ "keys": [...] }`）；内网部署无法让 Worker 访问远程 JWKS 时用于本地验签，禁止包含私钥字段 |
+| `publicOrigin` | 可选 `https://` 公开 origin；外部反向代理 / Ingress 终止 TLS 导致 Worker 内看到 `http://` 时恢复同源校验 |
 
 尚未发布镜像时，先从本地文件删除两个镜像字段；发布脚本会在每次成功推送后补回对应地址。不要保留 `REPLACE_WITH_...` 占位符，否则配置校验会拒绝读取。
 
@@ -148,6 +150,7 @@ npx wrangler r2 bucket create weft-plugin-artifacts
   "workerName": "weft",
   "uiWorkerName": "weft-ui-assets",
   "domain": "weft.example.com",
+  "publicOrigin": "https://weft.example.com",
   "accessAudience": "<64-hex-access-aud>",
   "accessTeamDomain": "dash.example.com",
   "accessCertsUrl": "https://weft.example.com/cdn-cgi/access/certs",
@@ -158,6 +161,9 @@ npx wrangler r2 bucket create weft-plugin-artifacts
   "enableImages": false
 }
 ```
+
+- **反向代理 / Ingress 终止 TLS**：当外部 Ingress 终止 HTTPS 并通过内部 HTTP 转发到网关时，配置 `publicOrigin`（如 `"https://weft.example.com"`）。只有当内部请求的主机和端口与 `publicOrigin` 完全一致时，Weft 才会将其还原为 HTTPS 以通过同源校验（跨域请求仍返回 `403`）。
+- **内网部署本地 JWKS 验签与密钥轮换**：若 `accessCertsUrl` 解析到私网地址导致 `workerd` 出站策略拒绝拉取公钥，可在 `.weft/deployment.json` 中改用 `accessJwks` 显式内联公钥集合（如从 `GET /cdn-cgi/access/certs` 或 `/client/v4/accounts/{account}/access/certs` 导出的 `{ "keys": [...] }`，只放公钥、不含私钥字段），验签过程不再发起任何出站请求。执行 Access 签名密钥轮换时，在平台双公钥共存窗口内拉取包含新旧两把公钥的 JWKS 更新 `accessJwks` 并重新执行 `npm run build && npm run deploy:wrangler`，待旧会话过期后再清理旧公钥。
 
 4. **推送容器镜像到自托管 Registry**
 

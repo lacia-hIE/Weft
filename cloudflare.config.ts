@@ -49,6 +49,8 @@ export default defineConfig({
       ACCESS_TEAM_DOMAIN: bindings.text(deployment.accessTeamDomain ?? 'local.cloudflareaccess.com'),
       ...(deployment.accessIssuer ? { ACCESS_ISSUER: bindings.text(deployment.accessIssuer) } : {}),
       ...(deployment.accessCertsUrl ? { ACCESS_CERTS_URL: bindings.text(deployment.accessCertsUrl) } : {}),
+      ...(deployment.accessJwks ? { ACCESS_JWKS: bindings.text(JSON.stringify(deployment.accessJwks)) } : {}),
+      ...(deployment.publicOrigin ? { WEFT_PUBLIC_ORIGIN: bindings.text(deployment.publicOrigin) } : {}),
       ...(deployment.autoUpgradeBundledPackages?.length ? { WEFT_AUTO_UPGRADE_BUNDLED_PACKAGES: bindings.text(deployment.autoUpgradeBundledPackages.join(',')) } : {}),
     },
     exports: {
