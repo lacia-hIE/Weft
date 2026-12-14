@@ -14,6 +14,7 @@
     "test": "npm run build && npm run test:unit",
     "dev": "npm run build && node scripts/dev.mjs",
     "deploy:workers": "node scripts/deploy-workers.mjs",
+    "deploy:wrangler": "node scripts/deploy-wrangler.mjs",
     "deploy": "npm run build && npm run deploy:workers",
     "deploy:check": "npm run build && npm run deploy:workers -- --dry-run",
     "check": "npm run typecheck && npm run test:unit",

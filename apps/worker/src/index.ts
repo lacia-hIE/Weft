@@ -94,6 +94,8 @@ export interface Env extends ModelEnvironment {
   CONFIG_DB: D1Database;
   ACCESS_AUD?: string;
   ACCESS_TEAM_DOMAIN?: string;
+  ACCESS_ISSUER?: string;
+  ACCESS_CERTS_URL?: string;
 }
 
 const agentBindingSchema = z.object({ id, revision: z.number().int().positive().optional() }).strict();
@@ -1426,7 +1428,7 @@ export default {
       if (ctx.access && ctx.access.aud !== env.ACCESS_AUD) return accessDenied('ACCESS_AUDIENCE_MISMATCH');
       let assertionPrincipal;
       if (!ctx.access) {
-        try {assertionPrincipal = await authenticateAccessAssertion(request, env.ACCESS_AUD, env.ACCESS_TEAM_DOMAIN);}
+        try {assertionPrincipal = await authenticateAccessAssertion(request, env.ACCESS_AUD, env.ACCESS_TEAM_DOMAIN, {issuer: env.ACCESS_ISSUER, certsUrl: env.ACCESS_CERTS_URL});}
         catch (error) {
           if (!(error instanceof AccessAssertionUnavailable)) throw error;
           console.warn('weft.access.assertion.unavailable', {path: pathname});

@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {recordDeploymentImage} from './deployment-config.ts';
+import {publishContainerImage} from './container-publish.mjs';
 import {workspaceDependencyLock} from './workspace-image-input.mjs';
 
 /**
@@ -46,9 +47,7 @@ if (process.argv.includes('--check')) {
   if (process.argv.includes('--publish')) execFileSync('docker', ['image', 'inspect', `${NAME}:${tag}`], {stdio: 'ignore'});
   else execFileSync('docker', ['build', '--platform', 'linux/amd64', '-t', `${NAME}:${tag}`, directory], {stdio: 'inherit'});
   if (process.argv.includes('--local')) {console.log(`Built ${NAME}:${tag}`); process.exit(0);}
-  const output = execFileSync(process.execPath, [resolve(root, 'node_modules/cf/bin/cf'), 'containers', 'push', '--tag', `${NAME}:${tag}`], {cwd: root, encoding: 'utf8'});
-  const reference = /registry\.cloudflare\.com\/\S+?\/weft-workspace-shell:[0-9a-f]{12}/.exec(output)?.[0];
-  if (!reference) throw new Error('The registry push did not report the image reference');
+  const reference = publishContainerImage({root, image: `${NAME}:${tag}`, name: NAME, tag});
   recordDeploymentImage('workspaceImage', reference);
   console.log(`Published ${reference}`);
 }

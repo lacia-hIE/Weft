@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {loadDeploymentConfig, requireDeploymentConfig} from '../scripts/deployment-config.ts';
+import {buildWranglerConfigs} from '../scripts/wrangler-config.ts';
 
 test('deployment configuration is portable, private, validated and required before publication', () => {
   const directory = mkdtempSync(join(tmpdir(), 'weft-deployment-'));
@@ -25,8 +26,50 @@ test('deployment configuration is portable, private, validated and required befo
     assert.match(workspace, /^weft-workspace-shell:[a-f0-9]{12}$/);
     assert.match(builder, /^weft-plugin-builder:[a-f0-9]{12}$/);
     const cloud = loadDeploymentConfig({env: {WEFT_DEPLOY_CONFIG: JSON.stringify({domain:'weft.example.com', accessAudience:'a'.repeat(64), accessTeamDomain:'example.cloudflareaccess.com',databaseId:'00000000-0000-4000-8000-000000000001', workspaceImage:'registry.cloudflare.com/'+'a'.repeat(32)+'/'+workspace, pluginBuilderImage:'registry.cloudflare.com/'+'a'.repeat(32)+'/'+builder})}, filename});
+    assert.equal(cloud.enableWorkersAi, true);
+    assert.equal(cloud.enableImages, true);
     requireDeploymentConfig(cloud);
     assert.throws(() => requireDeploymentConfig({...cloud, pluginBuilderImage: cloud.pluginBuilderImage!.replace(/:[a-f0-9]{12}$/, ':000000000000')}), /reviewed image tag/);
+
+    // Self-hosted workerd platforms (e.g. Selvedge): optional AI/IMAGES, custom registry with port/digest, and custom Access domains.
+    const selfHosted = loadDeploymentConfig({env: {WEFT_DEPLOY_CONFIG: JSON.stringify({
+      domain: 'weft.sub.workers.localhost',
+      accessAudience: 'b'.repeat(64),
+      accessTeamDomain: 'dash.example.com:8443',
+      accessIssuer: 'https://dash.example.com:8443',
+      accessCertsUrl: 'https://weft.example.com/cdn-cgi/access/certs',
+      databaseId: '00000000-0000-4000-8000-000000000002',
+      workspaceImage: `registry.example.com:5000/account-1/${workspace}@sha256:${'c'.repeat(64)}`,
+      pluginBuilderImage: `registry.example.com:5000/account-1/${builder}`,
+      enableWorkersAi: false,
+      enableImages: false,
+    })}, filename});
+    requireDeploymentConfig(selfHosted);
+    assert.equal(selfHosted.enableWorkersAi, false);
+    assert.equal(selfHosted.enableImages, false);
+    assert.throws(() => loadDeploymentConfig({env: {WEFT_DEPLOY_CONFIG: JSON.stringify({accessCertsUrl: 'https://user:pass@example.com/certs'})}, filename}), /accessCertsUrl/);
+    assert.throws(() => loadDeploymentConfig({env: {WEFT_DEPLOY_CONFIG: JSON.stringify({accessTeamDomain: 'https://dash.example.com'})}, filename}), /accessTeamDomain/);
+
+    const wrangler = buildWranglerConfigs(selfHosted, {
+      uiMain: '../v0/workers/ui/bundle/worker.js',
+      uiAssets: '../v0/workers/ui/assets',
+      mainEntry: '../v0/workers/default/bundle/worker.js',
+    });
+    assert.equal('ai' in wrangler.main, false);
+    assert.equal('images' in wrangler.main, false);
+    assert.deepEqual(wrangler.main.worker_loaders, [{binding: 'LOADER'}]);
+    assert.ok((wrangler.main.compatibility_flags as string[]).includes('enable_ctx_exports'));
+    assert.equal((wrangler.main.containers as unknown[]).length, 4);
+    assert.equal((wrangler.main.vars as Record<string, string>).ACCESS_CERTS_URL, 'https://weft.example.com/cdn-cgi/access/certs');
+    assert.equal((wrangler.main.vars as Record<string, string>).ACCESS_ISSUER, 'https://dash.example.com:8443');
+
+    const cloudWrangler = buildWranglerConfigs(cloud, {
+      uiMain: '../v0/workers/ui/bundle/worker.js',
+      uiAssets: '../v0/workers/ui/assets',
+      mainEntry: '../v0/workers/default/bundle/worker.js',
+    });
+    assert.deepEqual(cloudWrangler.main.ai, {binding: 'AI'});
+    assert.deepEqual(cloudWrangler.main.images, {binding: 'IMAGES'});
   } finally {rmSync(directory, {recursive:true, force:true});}
 });
 

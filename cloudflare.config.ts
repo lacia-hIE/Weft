@@ -35,8 +35,8 @@ export default defineConfig({
     env: {
       UI: bindings.worker({ worker: uiWorker }),
       LOADER: bindings.workerLoader(),
-      IMAGES: bindings.images(),
-      AI: bindings.ai(),
+      ...(deployment.enableImages ? { IMAGES: bindings.images() } : {}),
+      ...(deployment.enableWorkersAi ? { AI: bindings.ai() } : {}),
       PLUGIN_ARTIFACTS: bindings.r2({name: deployment.artifactBucketName}),
       SESSIONS: bindings.durableObject({ worker: deployment.workerName, exportName: 'SessionDO' }),
       WORKSPACES: bindings.durableObject({ worker: deployment.workerName, exportName: 'WorkspaceDO' }),
@@ -47,6 +47,8 @@ export default defineConfig({
       CONFIG_DB: bindings.d1({ name: deployment.databaseName, ...(deployment.databaseId ? {id: deployment.databaseId} : {}) }),
       ACCESS_AUD: bindings.text(accessAudience),
       ACCESS_TEAM_DOMAIN: bindings.text(deployment.accessTeamDomain ?? 'local.cloudflareaccess.com'),
+      ...(deployment.accessIssuer ? { ACCESS_ISSUER: bindings.text(deployment.accessIssuer) } : {}),
+      ...(deployment.accessCertsUrl ? { ACCESS_CERTS_URL: bindings.text(deployment.accessCertsUrl) } : {}),
       ...(deployment.autoUpgradeBundledPackages?.length ? { WEFT_AUTO_UPGRADE_BUNDLED_PACKAGES: bindings.text(deployment.autoUpgradeBundledPackages.join(',')) } : {}),
     },
     exports: {

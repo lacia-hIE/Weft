@@ -7,14 +7,21 @@ import {createHash} from 'node:crypto';
 const root = fileURLToPath(new URL('../', import.meta.url));
 export const deploymentFile = resolve(root, '.weft/deployment.json');
 const name = z.string().regex(/^[a-z][a-z0-9-]{0,49}$/);
-const domain = z.string().regex(/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/);
-const registryImage = z.string().regex(/^registry\.cloudflare\.com\/[a-f0-9]{32}\/weft-(?:workspace-shell|plugin-builder):[a-f0-9]{12}$/);
+const domain = z.string().regex(/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i);
+const hostPort = z.string().regex(/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*)(?::\d{1,5})?$/i);
+const httpUrl = z.string().url().refine(value => {
+  const url = new URL(value);
+  return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password;
+});
+const registryImage = z.string().regex(/^[a-z0-9.-]+(?::\d{1,5})?(?:\/[a-z0-9._-]+)+\/weft-(?:workspace-shell|plugin-builder):[a-f0-9]{12}(?:@sha256:[a-f0-9]{64})?$/);
 const schema = z.object({
   workerName: name.default('weft'),
   uiWorkerName: name.default('weft-ui-assets'),
   domain: domain.optional(),
   accessAudience: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-  accessTeamDomain: z.string().regex(/^[a-z0-9-]+\.cloudflareaccess\.com$/).optional(),
+  accessTeamDomain: hostPort.optional(),
+  accessIssuer: httpUrl.optional(),
+  accessCertsUrl: httpUrl.optional(),
   databaseName: name.default('weft-config'),
   databaseId: z.uuid().optional(),
   artifactBucketName: name.default('weft-plugin-artifacts'),
@@ -22,6 +29,8 @@ const schema = z.object({
   pluginBuilderName: name.default('weft-plugin-builder'),
   workspaceImage: registryImage.optional(),
   pluginBuilderImage: registryImage.optional(),
+  enableWorkersAi: z.boolean().default(true),
+  enableImages: z.boolean().default(true),
   autoUpgradeBundledPackages: z.array(z.string().min(1).max(214)).optional(),
 }).strict();
 
@@ -61,7 +70,8 @@ export function requireDeploymentConfig(config: DeploymentConfig): void {
   if (missing.length) throw new Error(`Deployment configuration is incomplete: ${missing.join(', ')}. See docs/deployment.md`);
   for (const [field, directory] of [['workspaceImage', 'workspace-container'], ['pluginBuilderImage', 'plugin-builder']] as const) {
     const {reference} = JSON.parse(readFileSync(resolve(root, `apps/${directory}/image.json`), 'utf8')) as {reference: string};
-    if (!config[field]!.endsWith('/' + reference)) throw new Error(`Deployment ${field} does not match the reviewed image tag`);
+    const withoutDigest = config[field]!.replace(/@sha256:[a-f0-9]{64}$/, '');
+    if (!withoutDigest.endsWith('/' + reference)) throw new Error(`Deployment ${field} does not match the reviewed image tag`);
   }
 }
 

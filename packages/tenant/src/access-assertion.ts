@@ -7,11 +7,28 @@ export class AccessAssertionUnavailable extends Error {
   constructor() {super('Cloudflare Access verification keys are temporarily unavailable');}
 }
 
+const TEAM_HOST = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*)(?::\d{1,5})?$/i;
+
+export interface AccessAssertionOptions {
+  /** Override the expected JWT `iss` claim (defaults to `https://${teamDomain}`). */
+  issuer?: string | undefined;
+  /** Override the JWKS endpoint URL (defaults to `${issuer}/cdn-cgi/access/certs`). */
+  certsUrl?: string | undefined;
+}
+
+function parseHttpUrl(value: string): URL | undefined {
+  try {
+    const parsed = new URL(value);
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) return undefined;
+    return parsed;
+  } catch {return undefined;}
+}
+
 /** Verify Access's signed request assertion when the runtime omits ctx.access.
  * No application Bearer token, identity header, or unsigned cookie is accepted.
  */
 export async function authenticateAccessAssertion(
-  request: Request, audience: string, teamDomain: string,
+  request: Request, audience: string, teamDomain: string, options?: AccessAssertionOptions,
 ): Promise<Principal | undefined> {
   const header = request.headers.get('cf-access-jwt-assertion');
   const cookies = request.headers.get('cookie')?.split(';').map(value => value.trim())
@@ -19,11 +36,16 @@ export async function authenticateAccessAssertion(
   // Prefer Access's assertion header. Ambiguous same-name cookies are rejected.
   const assertion = header ?? (cookies?.length === 1 ? cookies[0]!.slice('CF_Authorization='.length) : undefined);
   if (!assertion || assertion.length > 16384 || assertion.split('.').length !== 3) return undefined;
-  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.cloudflareaccess\.com$/i.test(teamDomain)) return undefined;
-  const issuer = `https://${teamDomain}`;
-  let keys = keySets.get(issuer);
+  if (!TEAM_HOST.test(teamDomain)) return undefined;
+  const issuerUrl = options?.issuer ? parseHttpUrl(options.issuer) : parseHttpUrl(`https://${teamDomain}`);
+  if (!issuerUrl) return undefined;
+  const issuer = options?.issuer ? options.issuer.replace(/\/+$/, '') : issuerUrl.origin;
+  const certsUrl = options?.certsUrl ? parseHttpUrl(options.certsUrl) : new URL('/cdn-cgi/access/certs', issuerUrl);
+  if (!certsUrl) return undefined;
+  const cacheKey = `${issuer}|${certsUrl.href}`;
+  let keys = keySets.get(cacheKey);
   if (!keys) {
-    keys = createRemoteJWKSet(new URL('/cdn-cgi/access/certs', issuer), {
+    keys = createRemoteJWKSet(certsUrl, {
       timeoutDuration: 5000,
       cacheMaxAge: 600000,
       cooldownDuration: 30000,
@@ -36,7 +58,7 @@ export async function authenticateAccessAssertion(
       },
     });
     if (keySets.size >= 8) keySets.delete(keySets.keys().next().value!);
-    keySets.set(issuer, keys);
+    keySets.set(cacheKey, keys);
   }
   try {
     const {payload} = await jwtVerify(assertion, keys, {

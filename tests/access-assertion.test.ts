@@ -117,3 +117,28 @@ test('Access signing-key transport failures remain recoverable without admitting
     assert.equal((await runtime.dispatchFetch(url('anonymous', '/assets/app.js'), {headers})).status, 200);
   } finally {await runtime.dispose();}
 });
+
+test('self-hosted Access domains verify RS256 assertions with a custom team domain and independent JWKS URL', async () => {
+  const selfHostedDomain = 'dash.selvedge.example:8443';
+  const selfHostedIssuer = `https://${selfHostedDomain}`;
+  const certsUrl = 'https://weft.selvedge.example/cdn-cgi/access/certs';
+  const fetched: string[] = [];
+  const runtime = createRuntime(undefined, {
+    bindings: {ACCESS_TEAM_DOMAIN: selfHostedDomain, ACCESS_CERTS_URL: certsUrl},
+    outbound: async request => {
+      fetched.push(request.url);
+      assert.equal(request.url, certsUrl);
+      return Response.json({keys: [publicKey]});
+    },
+  });
+  try {
+    const token = await assertion({iss: selfHostedIssuer});
+    const ok = await runtime.dispatchFetch(url('anonymous', '/v1/me'), {headers: {'cf-access-jwt-assertion': token}});
+    assert.equal(ok.status, 200, await ok.clone().text());
+    const me = await ok.json() as {user: {id: string; email: string}; tenantId: string};
+    assert.deepEqual(me.user, {id: users.alpha.user_uuid, email: users.alpha.email});
+    assert.ok(fetched.includes(certsUrl));
+    const wrongIssuer = await assertion({iss: 'https://weft.selvedge.example'});
+    assert.equal((await runtime.dispatchFetch(url('anonymous', '/v1/me'), {headers: {'cf-access-jwt-assertion': wrongIssuer}})).status, 401);
+  } finally {await runtime.dispose();}
+});

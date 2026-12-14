@@ -59,6 +59,8 @@ cp deployment.example.json .weft/deployment.json
 | `workspaceContainerPrefix` | 各规格工作区容器应用的名称前缀 |
 | `pluginBuilderName` | 插件编译容器应用名称 |
 | `workspaceImage`, `pluginBuilderImage` | 在自己的账号中发布的确切镜像地址，见下一节 |
+| `enableWorkersAi`, `enableImages` | 可选布尔值（默认 `true`）；部署到不含 Workers AI / Images 的自托管平台时设为 `false` |
+| `accessIssuer`, `accessCertsUrl` | 可选 URL；当自托管 Access 的 JWT `iss` 或 JWKS 地址不同于 `https://<accessTeamDomain>/cdn-cgi/access/certs` 时显式指定 |
 
 尚未发布镜像时，先从本地文件删除两个镜像字段；发布脚本会在每次成功推送后补回对应地址。不要保留 `REPLACE_WITH_...` 占位符，否则配置校验会拒绝读取。
 
@@ -115,6 +117,66 @@ npm run deploy:workers
 GitHub Actions 负责候选提交验证；Cloudflare Workers Builds 负责所选生产分支部署。仓库内没有公共部署凭据。仅在自己的 CI 全部通过、数据迁移及镜像发布完成后，将候选提交合并到 main。
 
 发布脚本为资产 Worker 移除 Workers Builds 的主 Worker 目标校验变量，为主 Worker 保留原值；其余账号与凭据保持构建平台配置。
+
+## 7. 部署到自托管 workerd 平台（如 Selvedge v0.11.0+）
+
+Weft 也支持部署到兼容 Cloudflare Workers `/client/v4` API 的自托管 `workerd` 平台（需具备 `worker_loader`、`ctx.exports`、Unbound SQLite Durable Objects、D1、R2、Containers 与 `RS256` Access JWT，例如 [Selvedge](https://github.com/LaciaProject/selvedge) `v0.11.0+`）。
+
+1. **指向自托管控制面与镜像仓库**
+
+```bash
+export CLOUDFLARE_API_BASE_URL=https://api.example.com/client/v4
+export CLOUDFLARE_API_TOKEN=<account-api-token>
+export CLOUDFLARE_ACCOUNT_ID=<account-id>
+export CLOUDFLARE_CONTAINER_REGISTRY=registry.example.com
+```
+
+2. **创建 D1 与 R2 资源**
+
+```bash
+npx wrangler d1 create weft-config
+npx wrangler d1 migrations apply weft-config --remote
+npx wrangler r2 bucket create weft-plugin-artifacts
+```
+
+3. **配置 `.weft/deployment.json`**
+
+关闭自托管平台不内置的 `AI` / `IMAGES` 绑定，并填入自托管 Access 域名（若 JWT `iss` 与 `/cdn-cgi/access/certs` 位于不同域名，可同时指定 `accessCertsUrl`）：
+
+```json
+{
+  "workerName": "weft",
+  "uiWorkerName": "weft-ui-assets",
+  "domain": "weft.example.com",
+  "accessAudience": "<64-hex-access-aud>",
+  "accessTeamDomain": "dash.example.com",
+  "accessCertsUrl": "https://weft.example.com/cdn-cgi/access/certs",
+  "databaseName": "weft-config",
+  "databaseId": "<d1-database-uuid>",
+  "artifactBucketName": "weft-plugin-artifacts",
+  "enableWorkersAi": false,
+  "enableImages": false
+}
+```
+
+4. **推送容器镜像到自托管 Registry**
+
+加载 CI 验证后的镜像（或 `--local` 构建后），通过 `WEFT_CONTAINER_REGISTRY_PREFIX`（先完成 `docker login`）或 `CLOUDFLARE_CONTAINER_REGISTRY` 推送并自动回填 `.weft/deployment.json`：
+
+```bash
+WEFT_CONTAINER_REGISTRY_PREFIX=registry.example.com/$CLOUDFLARE_ACCOUNT_ID node scripts/workspace-container.mjs --publish
+WEFT_CONTAINER_REGISTRY_PREFIX=registry.example.com/$CLOUDFLARE_ACCOUNT_ID node scripts/plugin-builder.mjs --publish
+```
+
+5. **构建并使用标准 Wrangler 部署**
+
+```bash
+npm run build
+npm run deploy:wrangler -- --dry-run
+npm run deploy:wrangler
+```
+
+`deploy:wrangler` 会基于预构建产物生成标准 Wrangler 4.x 配置并依次部署资产 Worker 与主 Worker，无需依赖 `cf` beta 专属接口。
 
 ## 验收与排查
 
