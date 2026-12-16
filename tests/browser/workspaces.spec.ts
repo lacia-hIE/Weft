@@ -138,6 +138,9 @@ test('the native picker creates a folder, rejects an unreadable path and starts 
 
   await page.reload();
   await expect(page.getByRole('treeitem', {name: 'created-project', exact: true})).toBeVisible({timeout: 45_000});
+  // Wait for the restored Terminal tab to finish attaching and taking initial focus
+  // before testing modal Escape focus return to Add workspace.
+  await expect(page.getByRole('textbox', {name: 'Terminal', exact: true})).toBeFocused({timeout: 30_000});
   await add.click();
   await expect(dialog).toBeVisible();
   await page.keyboard.press('Escape');
