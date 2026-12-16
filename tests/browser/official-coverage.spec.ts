@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import {compose} from './compose.ts';
 
 // Capabilities a workerd environment explicitly does not provide; see docs/validation/native-interaction.md.
-const UNAVAILABLE = (endpoint: string) => /^(api|streams):(account|officeToPdf)\//.test(endpoint);
+const UNAVAILABLE = (endpoint: string) => /^(api|streams):(account|connectorAccounts|deviceHub|officeToPdf|pluginEvents|sessionStatus)\//.test(endpoint);
 
 test('the official Harness UI reaches connected native services everywhere except the declared workerd limits', async ({page, request}) => {
   const failures = new Map<string, string>();

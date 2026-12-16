@@ -89,10 +89,11 @@ test('official Models settings save real scoped credentials and configuration wi
     await expect(page.getByRole('treeitem', {name: /New Session/}).first()).toBeVisible({timeout: 45_000});
     await page.getByRole('button', {name: 'Settings', exact: true}).click({timeout: 45_000});
     await page.getByRole('button', {name: 'Models', exact: true}).click();
-    // The original editor automatically expands an unconfigured provider.
+    // The original editor may fold providers until opened.
     const key = page.getByRole('textbox', {name: 'API key', exact: true});
-    const edit = page.getByRole('button', {name: 'Edit DeepSeek (deepseek-official)', exact: true});
-    await expect(key.or(edit)).toBeVisible({timeout: 30_000});
+    const replaceKey = page.getByRole('button', {name: 'Replace API key', exact: true});
+    const edit = page.getByRole('button', {name: 'Edit DeepSeek API (deepseek-official)', exact: true});
+    await expect(key.or(replaceKey).or(edit)).toBeVisible({timeout: 30_000});
     if (await edit.isVisible()) await edit.click();
   };
   await page.goto(`/agents/${id}`);
@@ -103,8 +104,9 @@ test('official Models settings save real scoped credentials and configuration wi
     await expect(page.getByText(/Env var not detected|configure DEEPSEEK_API_KEY/)).toHaveCount(0);
   }
   await page.getByRole('textbox', {name: 'API key', exact: true}).fill('browser-settings-key-fixture');
-  await page.getByText('Customized settings', {exact: true}).click();
+  await page.getByText('Advanced settings', {exact: true}).click();
   await page.getByRole('textbox', {name: 'Base URL', exact: true}).fill('https://browser-model.test/anthropic');
+  await page.getByRole('button', {name: 'Model options 1', exact: true}).click();
   await page.getByRole('textbox', {name: 'Display name 1', exact: true}).fill('Browser Configured Model');
   await page.getByRole('button', {name: 'Apply', exact: true}).click();
   await expect(page.getByRole('textbox', {name: 'API key', exact: true})).toHaveCount(0);
@@ -115,9 +117,12 @@ test('official Models settings save real scoped credentials and configuration wi
   expect(await rpc('credentials/describe', {refs: ['DEEPSEEK_API_KEY']})).toEqual({DEEPSEEK_API_KEY: {configured: true, source: 'environment', writable: true}});
   await page.reload();
   await openSettings();
+  await expect(page.getByText('••••••••', {exact: true})).toBeVisible();
+  await page.getByRole('button', {name: 'Replace API key', exact: true}).click();
   await expect(page.getByRole('textbox', {name: 'API key', exact: true})).toHaveValue('');
-  await page.getByText('Customized settings', {exact: true}).click();
+  await page.getByText('Advanced settings', {exact: true}).click();
   await expect(page.getByRole('textbox', {name: 'Base URL', exact: true})).toHaveValue('https://browser-model.test/anthropic');
+  await page.getByRole('button', {name: 'Model options 1', exact: true}).click();
   await expect(page.getByRole('textbox', {name: 'Display name 1', exact: true})).toHaveValue('Browser Configured Model');
   await expect(page.getByRole('button', {name: 'Continue', exact: true})).toHaveCount(0);
 });

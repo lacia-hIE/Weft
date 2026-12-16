@@ -50,7 +50,8 @@ Agent 级的直接调用方法（commands、userQuestions、goals、skills、fil
 
 - Computer worker shell 的文件系统错误会结束当前脚本；用户可见的效果是后续用 `;` 连接的命令不再执行。没有真实进程、包管理器、node/python 等外部程序，`tool-fs-search`（ripgrep）不可用，Weft 继续提供 `workspace_search`。
 - 主机名经平台在边缘解析，Worker 无法预先检查域名解析到的地址；IP 字面量按原版规则检查。
-- DeepSeek 平台账号登录依赖 loopback 回调的 OAuth，`account/*` 明确拒绝；模型凭据使用环境 API key。
+- DeepSeek 平台账号登录与外部连接器 OAuth 账号依赖本地回调与外部连接器宿主，`account/*`、`connectorAccounts/*` 明确拒绝；模型凭据使用环境 API key。
+- 本地多设备在线目录（`deviceHub/*`）、本地宿主插件事件流（`pluginEvents/*`）及单进程常驻的会话已读提醒流（`sessionStatus/*`）不在 workerd 无状态环境内挂载，明确返回 `gateway/method-unavailable`。
 - Office 转 PDF 依赖 LibreOffice（原生库或数十 MB 的 WASM），超出 Worker 的体积与内存上限，`officeToPdf/*` 明确拒绝。
 - 插件市场的原版 `pluginMarket` 服务已在 EnvironmentDO 中运行：索引 URL 保存在环境设置 `plugin-market` 命名空间，`listIndexes`、`setIndexes`、`search` 使用原版解析、搜索与兼容性检查（运行时版本固定为构建所用 app-boot 版本），设置变更广播 `plugin-market/changed`。上游官方 Web profile 不挂载市场，Discover 页属于默认关闭的实验 bundle，因此本部署同样不显示它。公开 npm 的原版 `dsh.bundle.patch` 安装已通过隔离编译与精确版本审批接通，具体范围见[插件安装](package-installation.md)。语音、思维链翻译等实验模块不在官方 Web profile 中。
 - 上述三项的外部服务方案见 [外部服务设计](../architecture/external-services.md)。
@@ -73,5 +74,5 @@ Agent 级的直接调用方法（commands、userQuestions、goals、skills、fil
 - `tests/native-market.test.ts`：保存索引源并收到 `plugin-market/changed`，搜索、默认版本、安装参数、`engines.dsh` 不兼容、索引标题缓存、未知索引与重定向拒绝，安装仍被拒绝。
 - `tests/native-web.test.ts`：`web_fetch` 转换公网页面、拒绝非公网 IP 字面量；`web_search` 携带环境密钥并返回原版结果。
 - `tests/browser/interaction-live.spec.ts`（`WEFT_BROWSER_LIVE=1`）：真实 DeepSeek 调用 `ask_user_question`，官方问题卡片在页面中作答后，模型按所选答案继续。
-- `tests/browser/official-coverage.spec.ts`：官方入口、命令与引用弹层、Automation tasks、右侧栏标签页、反馈与账号菜单等交互中，失败的原生调用只能属于 `account/*` 与 `officeToPdf/*`，且返回 `gateway/method-unavailable`，页面无运行时错误。
+- `tests/browser/official-coverage.spec.ts`：官方入口、命令与引用弹层、Automation tasks、右侧栏标签页、反馈与账号菜单等交互中，失败的原生调用只能属于 `account/*`、`connectorAccounts/*`、`deviceHub/*`、`officeToPdf/*`、`pluginEvents/*` 与 `sessionStatus/*`，且返回 `gateway/method-unavailable`，页面无运行时错误。
 - 浏览器审计：官方入口、命令与引用弹层、Automation tasks、右侧栏、反馈与账号菜单等交互中，只剩上述已知限制对应的调用返回明确拒绝，页面无运行时错误。

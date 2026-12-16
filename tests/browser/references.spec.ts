@@ -26,9 +26,10 @@ test('the @ menu shows current conversation titles and excludes persisted empty 
   await native('session/rename', {request: {sessionId: source, title: '排序算法讨论'}});
   await native('session/create', {request: {sessionId: empty}});
   await native('session/rename', {request: {sessionId: empty, title: '空白草稿'}});
+  const referenceOptions = page.locator('[role="option"][id^="dsh-slash-option-reference-"]');
   await composer.fill('@');
   await expect(page.getByRole('option', {name: /排序算法讨论/})).toBeVisible();
-  await expect(page.getByRole('option')).toHaveCount(1);
+  await expect(referenceOptions).toHaveCount(1);
   await expect(page.getByRole('option', {name: /空白草稿/})).toHaveCount(0);
   await native('session/rename', {request: {sessionId: source, title: '新的排序讨论'}});
   await composer.fill('@新的排序');
@@ -38,5 +39,6 @@ test('the @ menu shows current conversation titles and excludes persisted empty 
   await expect(composer).toBeVisible();
   await composer.fill('@');
   await expect(page.getByRole('option', {name: /新的排序讨论/})).toBeVisible();
-  await expect(page.getByRole('option')).toHaveCount(1);
+  await expect(referenceOptions).toHaveCount(1);
+  await expect(page.getByRole('option', {name: /空白草稿/})).toHaveCount(0);
 });

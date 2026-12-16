@@ -1,4 +1,4 @@
-import React,{useCallback,useEffect,useId,useState,type ReactNode} from 'react';
+import React,{useCallback,useEffect,useId,useMemo,useState,type ReactNode} from 'react';
 import {Button,Input,Switch,Tag} from '@deepseek-ai/dsh-client-ui-primitives/client';
 import metadata from './package.json' with {type:'json'};
 import {connectionStyles} from './client-styles.ts';
@@ -70,6 +70,8 @@ function ExecutorSettings({t,directory}:{t:Props['t'];directory:Directory}):Reac
   const [draft,setDraft]=useState<ExecutionDraft|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const settings=draft??{...state,permissionPreset:state.permissionPreset??'',projects:state.projects??[]};
   const listDirectory=useCallback((path?:string,signal?:AbortSignal)=>directory.list(path??(settings.root||undefined),signal),[directory,settings.root]);
+  const browserLabels=useMemo(()=>({title:t('browser.title'),home:t('browser.home'),cancel:t('browser.cancel'),open:t('browser.open'),editPath:t('browser.editPath'),loading:t('browser.loading'),truncated:t('browser.truncated'),showHidden:t('browser.showHidden')}),[t]);
+  const browserCreate=useMemo(()=>({directory:directory.create,labels:{newFolder:t('browser.newFolder'),folderName:t('browser.folderName'),untitledFolder:t('browser.untitledFolder'),createIn:(name:string)=>t('browser.createIn',{name}),create:t('browser.create')}}),[directory.create,t]);
   const edit=(next:Partial<ExecutionDraft>)=>setDraft({...settings,...next});
   const id=useId(),remote=location.pathname.includes('/local/web/'),endpoint=new URL('api/weft-executor',document.baseURI).href;
   useEffect(()=>{
@@ -94,7 +96,7 @@ function ExecutorSettings({t,directory}:{t:Props['t'];directory:Directory}):Reac
     {remote?<p className="weft-connection-hint">{t('remote')}</p>:<form className="weft-connection-form" onSubmit={event=>{event.preventDefault();void action('configure');}}>
       <p className="weft-connection-hint">{t('executorSource')}</p>
       <div className="weft-connection-field"><label htmlFor={id+'-root'}>{t('executorRoot')}</label><div className="weft-directory-control"><Input className="weft-connection-input" id={id+'-root'} value={settings.root} placeholder="/path/to/tasks" spellCheck={false} onChange={event=>edit({root:event.target.value})} disabled={busy} required/><Button type="button" size="sm" variant="outline" disabled={busy||choosing} onClick={()=>void choose()}>{t('executorBrowse')}</Button></div></div>
-      <DirectoryBrowser open={picking} busy={busy} listDirectory={listDirectory} createDirectory={directory.create} onOpen={root=>{edit({root});setPicking(false);}} onClose={()=>setPicking(false)} t={t}/>
+      <DirectoryBrowser open={picking} busy={busy} listDirectory={listDirectory} create={browserCreate} onOpen={root=>{edit({root});setPicking(false);}} onClose={()=>setPicking(false)} labels={browserLabels}/>
       <div className="weft-connection-field"><label htmlFor={id+'-preset'}>{t('executorPreset')}</label><select className="weft-connection-select" id={id+'-preset'} value={settings.agentPreset} onChange={event=>edit({agentPreset:event.target.value})} disabled={busy}>
         <option value="">{t('executorDefault')}</option>{settings.agentPreset&&!state.presets?.some(row=>row.id===settings.agentPreset)&&<option value={settings.agentPreset} disabled>{settings.agentPreset}</option>}
         {state.presets?.map(row=><option key={row.id} value={row.id} disabled={!!row.broken}>{row.name??row.id}{row.broken?' · '+row.broken:''}</option>)}

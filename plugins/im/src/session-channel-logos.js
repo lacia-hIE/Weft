@@ -14,6 +14,15 @@ function hasClassPart(element, part) {
   return [...element.classList].some((token) => token.split(/[_-]/u).includes(part));
 }
 
+function isPlainTitleNode(element) {
+  if (!element || element.childNodes.length !== 1) return false;
+  const child = element.firstChild;
+  if (child.nodeType === 3) return true;
+  // Upstream 0.3.0+ wraps sidebar session titles in MarqueeText (`span.travel`).
+  return child.nodeType === 1 && child.tagName === 'SPAN' && hasClassPart(child, 'travel')
+    && child.childNodes.length === 1 && child.firstChild.nodeType === 3;
+}
+
 function titleOf(row) {
   if (!row.matches(ROW) || row.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')) return null;
   let title;
@@ -25,7 +34,7 @@ function titleOf(row) {
   }
   // Never cover inline rename inputs, highlighted search markup, or a future
   // row structure that this adapter does not understand.
-  return title?.childNodes.length === 1 && title.firstChild.nodeType === 3 ? title : null;
+  return isPlainTitleNode(title) ? title : null;
 }
 
 /** Serialize the existing, static SVG glyphs without mounting React nodes. */

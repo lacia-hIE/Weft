@@ -6,8 +6,26 @@ export declare function DirectoryBrowser(props:{
   open:boolean;
   busy:boolean;
   listDirectory(path?:string,signal?:AbortSignal):Promise<DirectoryListing>;
-  createDirectory(path:string,name:string):Promise<string>;
+  create?:{
+    directory(path:string,name:string):Promise<string>;
+    labels:{
+      newFolder:string;
+      folderName:string;
+      untitledFolder:string;
+      createIn(name:string):string;
+      create:string;
+    };
+  };
   onOpen(path:string):void;
   onClose():void;
-  t(key:string,values?:Record<string,unknown>):string;
+  labels:{
+    title:string;
+    home:string;
+    cancel:string;
+    open:string;
+    editPath:string;
+    loading:string;
+    truncated:string;
+    showHidden:string;
+  };
 }):ReactElement|null;
