@@ -57,8 +57,11 @@ test('native delegation owns real child logs, live history, browser continuation
     for (;;) {const frame = await child.next(); if (frame.type === 'event' && frame.event.type === 'turn/end') break;}
     const projection = await api.call<unknown>('session/projections', {request: {sessionId: childId}});
     assert.match(JSON.stringify(projection), /continuable/);
-    const search = await api.call<{items: {sessionId: string}[]}>('session/search', {request: {query: 'CHILD_FOLLOW_REPLY'}});
-    assert.ok(search.items.some(item => item.sessionId === childId), 'native child message search keeps its logical address');
+    // DSH 0.3.0 excludes subagent children from sidebar session/search; root Sessions remain searchable.
+    const childSearch = await api.call<{items: {sessionId: string}[]}>('session/search', {request: {query: 'CHILD_FOLLOW_REPLY'}});
+    assert.equal(childSearch.items.some(item => item.sessionId === childId), false, 'subagent children do not consume sidebar search slots');
+    const parentSearch = await api.call<{items: {sessionId: string}[]}>('session/search', {request: {query: 'PARENT_NATIVE_REPLY'}});
+    assert.ok(parentSearch.items.some(item => item.sessionId === 'parent'), 'root parent messages remain searchable');
     await child.close(); child = undefined; await parent.close(); parent = undefined;
     await runtime.dispose(); runtime = createRuntime(directory, options);
     child = await api.stream<SessionFollowFrame>('session/follow', {request: {address}});

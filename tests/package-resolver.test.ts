@@ -6,7 +6,7 @@ import {packageFixture} from './helpers/package-fixture.ts';
 test('package resolution locks transitive dependencies and rejects integrity, redirect and script failures before build', async () => {
   const original = globalThis.fetch;
   try {
-    const root = packageFixture({dependencies: {'fixture-dependency': '^1.0.0', react: '^18.3.1'}});
+    const root = packageFixture({dependencies: {'fixture-dependency': '^1.0.0', react: '^19.3.1'}});
     const dependency = packageFixture({name: 'fixture-dependency', version: '1.0.2'});
     let corrupt = false;
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {

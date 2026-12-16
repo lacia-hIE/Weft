@@ -24,7 +24,7 @@ export function nativePluginModel(code = {host: hostCode, client: clientCode}, i
   const outbound: V4FetchHandler = async request => {
     const body = await request.json();
     const step = ++calls - Number(inspectBoundary);
-    if (step === 0) return response({name: 'cordis_inspect_query', input: {platform: 'host', provider: 'Service', method: 'listService', input: {}}});
+    if (step === 0) return response({name: 'cordis_inspect', input: {query: {platform: 'host', provider: 'Service', method: 'listService', input: {}}}});
     if (step === 1) {
       if (inspectBoundary) {
         const find = (value: unknown): {services: {key: string; methods: {signature: string}[]}[]} | undefined => {

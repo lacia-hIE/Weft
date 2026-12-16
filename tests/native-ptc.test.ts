@@ -30,14 +30,14 @@ function ptcModel(programs: {code: string; timeoutMs?: number}[], requests: {too
 test('PTC mode runs TypeScript programs in Dynamic Workers against the session tools', {timeout: 180_000}, async () => {
   const requests: {tools?: {name: string}[]}[] = [];
   const programs = [
-    {code: 'const names: string[] = Object.keys(tools).sort();\nconsole.log("tools", names.join(","));\nreturn {count: names.length, typed: (6 * 7) as number};'},
-    {code: 'await tools.write({file_path: "/workspace/ptc/out.txt", content: "ptc-wrote"});\nconst read = await tools.read({file_path: "/workspace/ptc/out.txt"});\nreturn JSON.stringify(read).includes("ptc-wrote");'},
-    {code: 'try { await tools.no_such_tool_here({}); } catch (error) { console.log("missing", typeof error); }\ntry { await tools.read({file_path: 1}); } catch (error) { console.log("rejected", error instanceof ToolCallError, (error as any).toolName); }\nreturn null;'},
+    {code: 'const names: string[] = Object.keys(tools).sort();\nconsole.log("tools", names.join(","));\ninspect(JSON.stringify({count: names.length, typed: (6 * 7) as number}));'},
+    {code: 'await tools.write({file_path: "/workspace/ptc/out.txt", content: "ptc-wrote"});\nconst read = await tools.read({file_path: "/workspace/ptc/out.txt"});\ninspect(read);'},
+    {code: 'try { await tools.no_such_tool_here({}); } catch (error) { console.log("missing", typeof error); }\ntry { await tools.read({file_path: 1}); } catch (error) { console.log("rejected", error instanceof ToolCallError, (error as any).toolName); }'},
     {code: 'throw new Error("PROGRAM_BOOM");'},
     {code: 'await new Promise(resolve => setTimeout(resolve, 10_000));', timeoutMs: 500},
-    {code: 'const response = await fetch("https://example.com/");\nreturn response.status;'},
+    {code: 'const response = await fetch("https://example.com/");\ninspect(response.status);'},
     {code: 'return () => 1;'},
-    {code: 'let task = await tools.javascript_task({operation: "start", source: "export default () => 42"}); while (task.status === "running") task = await tools.javascript_task({operation: "status", id: task.id}); return {worker: task.value};'},
+    {code: 'let task = await tools.javascript_task({operation: "start", source: "export default () => 42"}); while (task.status === "running") task = await tools.javascript_task({operation: "status", id: task.id}); inspect(JSON.stringify({worker: task.value}));'},
   ];
   const runtime = createRuntime(undefined, {browser: true, bindings: {MODEL_BACKEND: 'deepseek', DEEPSEEK_API_KEY: 'ptc-fixture', DEEPSEEK_BASE_URL: 'https://ptc-model.test/anthropic'}, outbound: ptcModel(programs, requests).outbound});
   const api = nativeClient(() => runtime);
@@ -54,15 +54,15 @@ test('PTC mode runs TypeScript programs in Dynamic Workers against the session t
     assert.ok(requests[0]?.tools?.some(tool => tool.name === 'run_code'), 'the model sees run_code');
     assert.ok(!requests[0]?.tools?.some(tool => tool.name === 'bash' || tool.name === 'read'), 'native tool schemas are presented through the SDK instead');
     assert.match(texts[0]!, /tools [a-z_,]*read/);
-    assert.match(texts[0]!, /typed\\": 42/);
-    assert.match(texts[1]!, /true/);
+    assert.match(texts[0]!, /typed\\":42/);
+    assert.match(texts[1]!, /ptc-wrote/);
     assert.match(texts[2]!, /missing/);
     assert.match(texts[2]!, /rejected true read/);
     assert.match(texts[3]!, /exception.*PROGRAM_BOOM/);
     assert.match(texts[4]!, /timeout/);
     assert.doesNotMatch(texts[5]!, /200/);
-    assert.match(texts[6]!, /invalid-output/);
-    assert.match(texts[7]!, /worker\\": 42/);
+    assert.match(texts[6]!, /completed with no output/);
+    assert.match(texts[7]!, /worker\\":42/);
   } finally {
     await runtime.dispose();
   }

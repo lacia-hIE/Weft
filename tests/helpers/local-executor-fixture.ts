@@ -37,7 +37,7 @@ export async function localExecutorFixture(tenant='native',notifyLocal?:(environ
     const call=managed?(child?(cancelChild&&!history.includes('EXECUTOR_BACKGROUND_STARTED')?background:!history.includes('LOCAL_EXECUTOR_FILE_CREATED')?write:undefined):!history.includes(marker)?delegate:history.includes('DELEGATED_WORK_DONE')?(!history.includes('LOCAL_EXECUTOR_READY')?report:undefined):undefined):undefined
     const text=child?'DELEGATED_WORK_DONE':'Waiting for the delegated worker.'
     const ptc=body.tools?.some(tool=>tool.name==='run_code')
-    const invocation=call&&ptc?{name:'run_code',input:{code:`return await tools.${call.name}(${JSON.stringify(call.input)});`,description:'Complete the local executor task'}}:call
+    const invocation=call&&ptc?{name:'run_code',input:{code:`inspect(await tools.${call.name}(${JSON.stringify(call.input)}));`,description:'Complete the local executor task'}}:call
     return new Response(event('message_start',{message:{id:crypto.randomUUID(),type:'message',role:'assistant',content:[],model:'deepseek-v4-flash',usage:{input_tokens:10,output_tokens:0}}})+
       event('content_block_start',{index:0,content_block:invocation?{type:'tool_use',id:crypto.randomUUID(),name:invocation.name,input:{}}:{type:'text',text:''}})+
       event('content_block_delta',{index:0,delta:invocation?{type:'input_json_delta',partial_json:JSON.stringify(invocation.input)}:{type:'text_delta',text:managed?text:'Done.'}})+

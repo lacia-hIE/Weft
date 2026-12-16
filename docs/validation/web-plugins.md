@@ -7,7 +7,7 @@
 1. 通过 Cloudflare Access 登录 Web UI。
 2. 在「Agent 预设」配置原生 Todo、时间上下文、重复调用提醒、Skills，发布不可变版本后开始会话。
 3. Skills 放入 `/workspace/.agents/skills/<name>/SKILL.md`。官方 skill-filesystem 使用 Weft FileSystem 访问 Computer Workspace；关闭宿主默认目录与 watch。
-4. 需要界面扩展时开启「允许 Agent 创建 UI 插件」，发布后开启新会话。Agent 通过官方 `cordis_inspect_list/query` 查询支持的 API，用原生文件工具写 TSX，再调用 `ui_publish_plugin`。
+4. 需要界面扩展时开启「允许 Agent 创建 UI 插件」，发布后开启新会话。Agent 通过官方 `cordis_inspect` 查询支持的 API，用原生文件工具写 TSX，再调用 `ui_publish_plugin`。
 5. 在「UI 插件」审核源码、配置与版本并启用。浏览器原生 Cordis 装配插件；停用销毁 Fiber，官方 SlotRegistry 撤下贡献。
 
 ## 官方 UI 复用

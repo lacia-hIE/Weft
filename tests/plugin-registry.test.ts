@@ -12,7 +12,7 @@ test('an ordinary native bundle drives schema, controls, inventory and real Load
   const directory = await mkdtemp(join(tmpdir(), 'weft-plugin-registry-'));
   try {
     const outfile = join(directory, 'registry.mjs');
-    await build({entryPoints: ['tests/fixtures/plugin-registry-host.ts'], outfile, bundle: true, format: 'esm', platform: 'node', target: 'es2024', tsconfig: '.generated/upstream.source.tsconfig.json', logLevel: 'error'});
+    await build({entryPoints: ['tests/fixtures/plugin-registry-host.ts'], outfile, bundle: true, format: 'esm', platform: 'node', target: 'es2024', banner: {js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);"}, tsconfig: '.generated/upstream.source.tsconfig.json', logLevel: 'error'});
     const host = await import(pathToFileURL(outfile).href) as typeof import('./fixtures/plugin-registry-host.ts');
     const {registry, sections, read, coordinator, counts, ctx} = await host.boot();
     try {

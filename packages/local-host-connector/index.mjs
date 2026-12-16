@@ -15,7 +15,11 @@ export async function apply(ctx,config={}) {
   // Obtain a local browser cookie from the native launch-token exchange. It
   // stays inside this process and is never sent through the relay.
   const authorize=async()=>{
-    const response=await fetch(ctx.connection.authenticatedUrl(origin+'/'),{redirect:'manual',signal:AbortSignal.timeout(15_000)});
+    const entries=[];
+    ctx.emit(ctx.webServer,'webserver/entry-url',origin+'/',entries);
+    const target=entries.find(entry=>entry.open)?.url??entries[0]?.url;
+    if(!target)throw new Error('Native DSH browser authentication failed');
+    const response=await fetch(target,{redirect:'manual',signal:AbortSignal.timeout(15_000)});
     await response.body?.cancel();
     const cookie=response.headers.getSetCookie().map(value=>value.split(';',1)[0]).join('; ');
     if(![302,303].includes(response.status)||!cookie)throw new Error('Native DSH browser authentication failed');return cookie;
@@ -26,11 +30,10 @@ export async function apply(ctx,config={}) {
   await agentOwner;
   const executor=createExecutorController({ctx,agentOwner:agentOwner.ctx,connection:()=>controller.snapshot(),file:config.executorFile??process.env.WEFT_EXECUTOR_CONFIG??join(homedir(),'.dsh','weft-executor.json')});
   ctx.effect(function*(){yield agentOwner.dispose;yield()=>executor.close();},'weft-local-executor');
-  ctx.effect(()=>ctx.webServer.register({kind:'exact',path:'/api/weft-executor',handler:async(req,res)=>{
-    const admission=ctx.connection.admit(req);
+  ctx.effect(()=>ctx.webServer.register({kind:'exact',path:'/api/weft-executor',handler:async(req,res,peer)=>{
     const reply=(status,value)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(JSON.stringify(value));};
-    if('rejection' in admission){reply(admission.rejection,{error:'Unauthorized'});return;}
-    if(admission.peer.principal.kind!=='owner'){reply(403,{error:'Owner access required'});return;}
+    if(!peer){reply(401,{error:'Unauthorized'});return;}
+    if(peer.principal.kind!=='owner'){reply(403,{error:'Owner access required'});return;}
     const snapshot=()=>{const value=executor.snapshot();return req.headers['x-weft-relayed']==='1'?{...value,projects:value.projects.map(({id,name})=>({id,name}))}:value;};
     if(req.method==='GET'){reply(200,{...snapshot(),presets:await ctx.agentPresets.list(),defaultPreset:ctx.agentPresets.defaultId});return;}
     if(req.method!=='POST'){reply(405,{error:'Method not allowed'});return;}
@@ -49,11 +52,10 @@ export async function apply(ctx,config={}) {
     }catch(error){reply(400,{error:error.message});}
   }}),'weft-executor-settings');
   // Native admission keeps local authentication, Host and Origin checks intact.
-  ctx.effect(()=>ctx.webServer.register({kind:'exact',path:'/api/weft-local-host',handler:async(req,res)=>{
-    const admission=ctx.connection.admit(req);
+  ctx.effect(()=>ctx.webServer.register({kind:'exact',path:'/api/weft-local-host',handler:async(req,res,peer)=>{
     const reply=(status,value)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'private, no-store','x-content-type-options':'nosniff'});res.end(JSON.stringify(value));};
-    if('rejection' in admission){reply(admission.rejection,{error:'Unauthorized'});return;}
-    if(admission.peer.principal.kind!=='owner'){reply(403,{error:'Owner access required'});return;}
+    if(!peer){reply(401,{error:'Unauthorized'});return;}
+    if(peer.principal.kind!=='owner'){reply(403,{error:'Owner access required'});return;}
     if(req.method==='GET'){reply(200,controller.snapshot());return;}
     if(req.method!=='POST'){reply(405,{error:'Method not allowed'});return;}
     try{

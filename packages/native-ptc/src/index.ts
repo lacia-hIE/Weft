@@ -6,7 +6,7 @@
  */
 import { RpcTarget } from 'cloudflare:workers';
 import type { Context } from '@deepseek-ai/cordis';
-import { PtcRuntime, RESERVED_BINDING_GLOBALS, RESERVED_BINDING_WORDS, RESERVED_ERROR_MEMBERS } from '@deepseek-ai/dsh-ptc-runtime';
+import { PtcInspectableValue, PtcRuntime, RESERVED_BINDING_GLOBALS, RESERVED_BINDING_WORDS, RESERVED_ERROR_MEMBERS } from '@deepseek-ai/dsh-ptc-runtime';
 import type { PtcBindingNamespace, PtcJsonValue, PtcOutput, PtcRunFailure, PtcRunRequest, PtcRunResult, PtcRunSpec } from '@deepseek-ai/dsh-ptc-runtime';
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox';
 import type {} from '@deepseek-ai/dsh-sandbox-policy';
@@ -37,6 +37,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { inspect } from 'node:util';
 import program from './program.js';
 const INSPECT = { depth: 4, maxArrayLength: 100, maxStringLength: 10000 };
+const INSPECT_FULL = { depth: null, maxArrayLength: null, maxStringLength: null };
 function snapshot(value) {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
   if (typeof value === 'number') return Number.isFinite(value) && !Object.is(value, -0) ? value : undefined;
@@ -53,11 +54,35 @@ function snapshot(value) {
   return undefined;
 }
 export default class extends WorkerEntrypoint {
-  async run(host, namespaces) {
+  async run(host, namespaces, discardCompletion) {
     const sent = [];
+    const inspections = new WeakMap();
     const render = args => args.map(arg => typeof arg === 'string' ? arg : inspect(arg, INSPECT)).join(' ');
     const console = Object.create(null);
     for (const level of ['log', 'info', 'warn', 'error', 'debug']) console[level] = (...args) => { sent.push(host.log(render(args))); };
+    const programInspect = (...args) => {
+      const pending = [];
+      const flush = () => {
+        if (pending.length === 0) return;
+        sent.push(host.write(pending.join(' ') + '\n'));
+        pending.length = 0;
+      };
+      for (const arg of args) {
+        const entry = arg !== null && typeof arg === 'object' ? inspections.get(arg) : undefined;
+        if (entry !== undefined) {
+          let unchanged = false;
+          try { unchanged = JSON.stringify(arg) === entry.json; } catch {}
+          if (unchanged) {
+            flush();
+            if (entry.text.length > 0) sent.push(host.write(entry.text.endsWith('\n') ? entry.text : entry.text + '\n'));
+            continue;
+          }
+        }
+        pending.push(typeof arg === 'string' ? arg : inspect(arg, INSPECT_FULL));
+      }
+      flush();
+      if (args.length === 0) sent.push(host.write('\n'));
+    };
     const values = [], classes = [];
     for (const { global, names, errorClass } of namespaces) {
       let ErrorClass;
@@ -79,14 +104,17 @@ export default class extends WorkerEntrypoint {
         if (detached === undefined) throw failure(name, 'binding arguments must be lossless JSON');
         const reply = await host.call(global, name, detached);
         if (!reply.ok) throw failure(name, reply.message);
+        if (reply.inspection !== undefined && reply.value !== null && typeof reply.value === 'object') {
+          try { inspections.set(reply.value, { json: JSON.stringify(reply.value), text: reply.inspection }); } catch {}
+        }
         return reply.value;
       } });
       values.push(namespace);
     }
     let done;
     try {
-      const value = await program(...values, ...classes, console);
-      if (value === undefined) done = {};
+      const value = await program(...values, ...classes, console, programInspect);
+      if (discardCompletion || value === undefined) done = {};
       else {
         const detached = snapshot(value);
         done = detached === undefined ? { error: { kind: 'invalid-output', message: 'program completion must be lossless JSON' } } : { value: detached };
@@ -141,7 +169,7 @@ function programModules(program: string, bindings: Map<string, PtcBindingNamespa
   const body = stripped.slice(stripped.indexOf(STRIP_PREFIX) + STRIP_PREFIX.length, stripped.lastIndexOf(STRIP_SUFFIX));
   const params = [...bindings.values()].map(binding => binding.global);
   for (const binding of bindings.values()) if (binding.errorClass) params.push(binding.errorClass.name);
-  modules['program.js'] = `export default async function (${[...params, 'console'].join(', ')}) {\n${body}\n}\n`;
+  modules['program.js'] = `export default async function (${[...params, 'console', 'inspect'].join(', ')}) {\n${body}\n}\n`;
   return modules;
 }
 
@@ -152,15 +180,18 @@ class RunHost extends RpcTarget {
   private bytes = 0;
   closed = false;
   constructor(private readonly bindings: Map<string, PtcBindingNamespace>, private readonly maxOutputBytes: number) { super(); }
-  log(text: string): void {
+  write(text: string): void {
     if (this.closed || typeof text !== 'string') return;
-    const line = `${text}\n`;
-    const size = new TextEncoder().encode(line).byteLength;
+    const size = new TextEncoder().encode(text).byteLength;
     if (this.outputTruncated || this.bytes + size > this.maxOutputBytes) { this.outputTruncated = true; return; }
     this.bytes += size;
-    this.output.push({type: 'text', text: line});
+    this.output.push({type: 'text', text});
   }
-  async call(global: string, name: string, args: unknown): Promise<{ok: true; value: PtcJsonValue} | {ok: false; message: string}> {
+  log(text: string): void {
+    if (this.closed || typeof text !== 'string') return;
+    this.write(`${text}\n`);
+  }
+  async call(global: string, name: string, args: unknown): Promise<{ok: true; value: PtcJsonValue; inspection?: string} | {ok: false; message: string}> {
     try {
       if (this.closed) throw new Error('the program run is over');
       const functions = this.bindings.get(global)?.functions;
@@ -168,9 +199,12 @@ class RunHost extends RpcTarget {
       if (typeof fn !== 'function') throw new Error('program requested an undeclared binding');
       const detached = snapshotJsonValue(args);
       if (detached === undefined) throw new Error('binding arguments must be lossless JSON');
-      const value = snapshotJsonValue(await fn(detached)) as PtcJsonValue | undefined;
+      const resolved = await fn(detached);
+      const inspection = resolved instanceof PtcInspectableValue ? resolved.text : undefined;
+      const raw = resolved instanceof PtcInspectableValue ? resolved.value : resolved;
+      const value = snapshotJsonValue(raw) as PtcJsonValue | undefined;
       if (value === undefined) throw new Error('binding resolution must be lossless JSON');
-      return {ok: true, value};
+      return inspection === undefined ? {ok: true, value} : {ok: true, value, inspection};
     } catch (error) {
       return {ok: false, message: messageOf(error)};
     }
@@ -191,7 +225,7 @@ export class WorkerPtcRuntime extends PtcRuntime {
   }
 
   override get executionInstructions(): string {
-    return 'The program is the body of an async TypeScript function; type annotations are erased before it runs. Top-level await and return are supported. Emit output with console.log(...) or return a lossless JSON value. Only printed values and the returned value become program output. Each call runs in a fresh Cloudflare Workers isolate with Web standard APIs and node: built-in modules through await import(...); it has no filesystem and no network access, so reach files and the web only through the tools object.';
+    return 'The program is the body of an async TypeScript function; type annotations are erased before it runs. Top-level await and return are supported. Emit output with inspect(...) or console.log(...). Each call runs in a fresh Cloudflare Workers isolate with Web standard APIs and node: built-in modules through await import(...); it has no filesystem and no network access, so reach files and the web only through the tools object.';
   }
 
   /** Programs reach files only through bindings, so every Session file policy holds; report the Session's own. */
@@ -236,9 +270,9 @@ export class WorkerPtcRuntime extends PtcRuntime {
         compatibilityDate: '2026-07-30', compatibilityFlags: ['nodejs_compat'], mainModule: 'runner.js',
         modules: {...modules, 'runner.js': RUNNER}, globalOutbound: null, limits: {cpuMs: CPU_MS},
       });
-      const entry = worker.getEntrypoint() as unknown as {run(host: RunHost, namespaces: unknown): Promise<{value?: unknown; error?: PtcRunFailure}>};
+      const entry = worker.getEntrypoint() as unknown as {run(host: RunHost, namespaces: unknown, discardCompletion: boolean): Promise<{value?: unknown; error?: PtcRunFailure}>};
       const namespaces = [...bindings.values()].map(binding => ({global: binding.global, names: Object.keys(binding.functions), ...(binding.errorClass ? {errorClass: binding.errorClass} : {})}));
-      const done = entry.run(host, namespaces).then(outcome => {
+      const done = entry.run(host, namespaces, Boolean(spec.discardCompletion)).then(outcome => {
         if (outcome.error) {
           const kind = outcome.error.kind === 'invalid-output' ? 'invalid-output' : 'exception';
           fail({kind, message: String(outcome.error.message)});

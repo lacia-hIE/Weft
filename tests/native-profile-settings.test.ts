@@ -8,7 +8,7 @@ import { nativeClient } from './helpers/native.ts';
 
 const event = (type: string, value: object) => `event: ${type}\ndata: ${JSON.stringify({type, ...value})}\n\n`;
 const outbound: V4FetchHandler = async request => {
-  if (new URL(request.url).origin !== 'https://profile-model.test') throw new Error(`Unexpected profile settings fixture request ${request.url}`);
+  if (new URL(request.url).origin !== 'https://profile-model.deepseek.com') throw new Error(`Unexpected profile settings fixture request ${request.url}`);
   await request.text();
   return new Response(
     event('message_start', {message: {usage: {input_tokens: 10, output_tokens: 0}}}) +
@@ -19,7 +19,7 @@ const outbound: V4FetchHandler = async request => {
 };
 
 test('official profile rows with live fields get settings forms whose edits reach a live Session', {timeout: 180_000}, async () => {
-  const runtime = createRuntime(undefined, {browser: true, bindings: {MODEL_BACKEND: 'deepseek', DEEPSEEK_API_KEY: 'profile-fixture', DEEPSEEK_BASE_URL: 'https://profile-model.test/anthropic'}, outbound});
+  const runtime = createRuntime(undefined, {browser: true, bindings: {MODEL_BACKEND: 'deepseek', DEEPSEEK_API_KEY: 'profile-fixture', DEEPSEEK_BASE_URL: 'https://profile-model.deepseek.com/anthropic'}, outbound});
   const api = nativeClient(() => runtime);
   try {
     const row = (await api.call<SettingsDescribeValue>('settings/describe', {})).namespaces.find(ns => ns.ns === 'session-log-deepseek');

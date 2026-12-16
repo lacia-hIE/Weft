@@ -144,11 +144,19 @@ export class SqliteSessionPersistence extends SessionPersistence {
       throw new Error('Inherited event count does not match the seeded header');
     }
     const token = crypto.randomUUID();
+    const initialEvents = options?.parentSource
+      ? validateStoredEvents(snapshot, [...materializeAppendBatch(options.parentSource.events)])
+      : [];
+    if (initialEvents.length) assertContiguous(snapshot.id, initialEvents, 0);
     const row = this.storage.transactionSync(() => {
       if (this.row(snapshot.id)) throw new SessionAlreadyExistsError(snapshot.id);
       this.storage.sql.exec(
-        'INSERT INTO harness_sessions (id, header_json, inherited_count, writer) VALUES (?, ?, ?, ?)',
-        snapshot.id, JSON.stringify(snapshot), inherited, token,
+        'INSERT INTO harness_sessions (id, header_json, inherited_count, event_count, writer) VALUES (?, ?, ?, ?, ?)',
+        snapshot.id, JSON.stringify(snapshot), inherited, initialEvents.length, token,
+      );
+      for (const event of initialEvents) this.storage.sql.exec(
+        'INSERT INTO harness_events (session_id, seq, event_json) VALUES (?, ?, ?)',
+        snapshot.id, event.seq, JSON.stringify(event),
       );
       return this.row(snapshot.id)!;
     });

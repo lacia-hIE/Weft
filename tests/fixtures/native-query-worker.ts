@@ -80,11 +80,14 @@ export class QueryDO extends DurableObject<Env> {
           break;
         }
         case 'live': {
-          const data = await ctx.sessionData.create(SessionId(input.id!), {cwd: '/workspace', createdAt: 500}, {seed: messages(input.text!, 500)});
+          // Create an in-memory-only live SessionData (without writing to SQLite persistence).
+          const memory = new Context();
+          await memory.plugin(PersistedSessionData);
+          const data = await memory.sessionData.create(SessionId(input.id!), {cwd: '/workspace', createdAt: 500}, {seed: messages(input.text!, 500)});
           const session = ctx.sessions.prepare(data, {mode: 'create'});
-          await data.flush();
           ctx.sessions.enter(session);
           ctx.sessions.announce(session);
+          ctx.effect(() => () => memory.fiber.dispose());
           value = {id: session.id};
           break;
         }
