@@ -3,7 +3,9 @@ import { WorkspaceStore } from '../../packages/workspace/src/store.ts';
 import { WorkspaceDO as BaseWorkspaceDO } from '../../packages/workspace/src/object.ts';
 import { DurableObject } from 'cloudflare:workers';
 import { Context } from '@deepseek-ai/cordis';
-import SessionStore, { SessionId, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session';
+import SessionStore from '@deepseek-ai/dsh-session-store';
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted';
+import { SessionId, SessionSeq, buildSessionHeader, type SessionEvent } from '@deepseek-ai/dsh-session';
 import { runHarnessTurn } from '../../packages/harness-runtime/src/runtime.ts';
 import { ScriptedAdapter } from '../../packages/harness-runtime/src/scripted-adapter.ts';
 import { registerIdentityTool } from '../../packages/harness-runtime/src/validation-tools.ts';
@@ -208,11 +210,12 @@ export class ContractsDO extends DurableObject<Env> {
   async checkStorage() {
     const ctx = new Context();
     try {
+      await ctx.plugin(PersistedSessionData);
       await ctx.plugin(SessionStore);
       await ctx.plugin(SqliteSessionPersistence, { storage: this.ctx.storage });
       const service = ctx.sessionPersistence;
       const id = SessionId('storage');
-      const header = ctx.sessions.prepare(id).header;
+      const header = buildSessionHeader(id);
       const writer = await service.create(header);
       const duplicateCreate = await failure(() => service.create(header));
       const duplicateWriter = await failure(() => service.open(id, 'write'));
@@ -271,9 +274,10 @@ export class ContractsDO extends DurableObject<Env> {
   async resumeInterrupted(prefix: readonly SessionEvent[]) {
     const ctx = new Context();
     try {
+      await ctx.plugin(PersistedSessionData);
       await ctx.plugin(SessionStore);
       await ctx.plugin(SqliteSessionPersistence, { storage: this.ctx.storage });
-      const header = ctx.sessions.prepare(SessionId('interrupted')).header;
+      const header = buildSessionHeader(SessionId('interrupted'));
       const handle = await ctx.sessionPersistence.create(header);
       await handle.append(prefix);
       await handle.flush();

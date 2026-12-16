@@ -30,6 +30,8 @@ export type ProfilePhase = 'core' | 'agents' | 'late';
  */
 export const LOADED: Record<string, {world: 'session'; phase: ProfilePhase; native?: true}> = {
   'llm': {world: 'session', phase: 'core'},
+  'deepseek-auth': {world: 'session', phase: 'core'},
+  'session-data-persisted': {world: 'session', phase: 'core'},
   'session': {world: 'session', phase: 'core'},
   'session-projection': {world: 'session', phase: 'core'},
   'token-meter': {world: 'session', phase: 'core'},
@@ -37,12 +39,13 @@ export const LOADED: Record<string, {world: 'session'; phase: ProfilePhase; nati
   'user-questions': {world: 'session', phase: 'core'},
   'subagent-model-selection-settings': {world: 'session', phase: 'core'},
   'tools': {world: 'session', phase: 'agents'},
-  // The deployment's native executor; the PTC preset scopes its own `tool-executor-ptc` row.
-  'tool-executor-native': {world: 'session', phase: 'agents'},
+  // The deployment's native registry; the PTC preset scopes its own `tool-registry-ptc` row.
+  'tool-registry-native': {world: 'session', phase: 'agents'},
   'agent': {world: 'session', phase: 'agents'},
   'goal': {world: 'session', phase: 'agents'},
   'goal-round-driver': {world: 'session', phase: 'agents'},
   'timer': {world: 'session', phase: 'late'},
+  'working-directory-context': {world: 'session', phase: 'late'},
   'llm-retry': {world: 'session', phase: 'late'},
   'deepseek-llm-api-extensions': {world: 'session', phase: 'late'},
   'session-log-deepseek': {world: 'session', phase: 'late'},
@@ -85,9 +88,9 @@ export const MOUNTED_BY_WEFT: Record<string, string> = {
   // Mounted once the workspace shell exists: created as Loader rows they activate later and republish blank Session summaries.
   'job-controller': 'native interaction', 'terminal-controller': 'native interaction',
   'workspace-files': 'native-files', 'session-controller': 'Weft session host',
-  'cordis-host-runner': 'native-plugins', 'cordis-inspect-providers': 'native-plugins', 'plugin-inventory': 'native-composition',
+  'cordis-host-runner': 'native-plugins', 'plugin-inventory': 'native-composition',
   'skill': 'native interaction', 'settings-controller': 'environment settings', 'workspace-controller': 'native workspaces',
-  'session-log-download': 'session reader', 'tool-working-directory': 'workspace provider',
+  'session-log-download': 'session reader',
   // Its git snapshots run in the workspace container, so it is mounted only while the environment uses the container shell.
   'workspace-changes': 'workspace changes (container shell)',
   'spill-local': 'workspace spill store (packages/workspace/src/spill.ts)',
@@ -108,6 +111,8 @@ export const PLATFORM: Record<string, string> = {
   'typert-gateway': 'Worker HTTP gateway', 'webserver': 'Worker HTTP gateway', 'web-runtime': 'Worker HTTP gateway',
   'web-startup': 'Worker HTTP gateway', 'connection': 'Worker HTTP gateway', 'api-remotes': 'Worker HTTP gateway',
   'modules': 'Boot Graph', 'client-hmr': 'immutable Worker deployment', 'file-upload': 'Worker HTTP gateway',
+  'authentication-token': 'Cloudflare Access authentication',
+  'device-hub': 'Cloudflare Access sessions (no Node Host device directory)',
   // Its settings-driven fleet would spawn stdio servers; the environment's `mcp-servers` settings mount
   // the same original `dsh-mcp-client` per remote server in every Session.
   'mcp-manager': 'environment MCP servers (packages/native-mcp)',
@@ -120,6 +125,12 @@ export const NOT_APPLICABLE: Record<string, string> = {
   'tool-pwsh': 'Windows PowerShell', 'tool-plugin-manager': 'disabled in the official profile',
   'fs-observation-policy': 'disabled in the official profile; file mutations need no prior read',
   'workspace-dependencies': 'Desktop primary Python runtime',
+  'cli-account': 'CLI app plugins do not run in workerd',
+  'upstream-skills': 'CLI app upstream skill downloads do not run in workerd',
+  'shared-texture': 'Desktop shared-texture preload bridge',
+  'tool-session-control': 'disabled in the official profile',
+  'mcp-account': 'stdio MCP connector OAuth accounts (Weft uses remote environment MCP settings)',
+  'deepseek-chat-import': 'host-wide multi-Session archive import (each Weft Session lives in its own SessionDO)',
 };
 
 /** Rows waiting for a Cloudflare service (see docs/architecture/external-services.md). */
@@ -134,6 +145,9 @@ export const PENDING: Record<string, string> = {
   // Its checkpoints serve the official session list snapshots and search hydration; Weft's session list is its own
   // DurableSessionIndex and activation replays the log as the original does, so only search would gain.
   'session-projection-cache': 'projection checkpoint records in SessionDO storage (only session search would use them)',
+  'action-cards': 'personalized recommendation providers require host profileContext and bundle installation',
+  'creation-recommendations': 'personalized page creation requires host profileContext and pluginManager',
+  'plugin-recommendations': 'official plugin recommendation installs require host profileContext and pluginManager',
 };
 
 /** Browser rows: served by the Boot Graph from the official client builds. */
@@ -147,7 +161,7 @@ export const PRESET_ROWS = new Set([
   'tool-bash', 'tool-jobs', 'tool-fs', 'tool-fs-search', 'agent-instructions', 'skill-filesystem', 'tool-skill',
   'command-goal', 'plan-mode', 'compaction-basic', 'command-compact', 'tool-subagent-control',
   'tool-subagent', 'tool-subagent-fork', 'workflow-ptc', 'tool-workflow', 'tool-result-pruner', 'tool-todo', 'tool-goal', 'tool-web',
-  'tool-executor-ptc',
+  'tool-registry-ptc',
 ]);
 
 /**

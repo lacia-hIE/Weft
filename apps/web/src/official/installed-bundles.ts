@@ -1,7 +1,7 @@
 import React from 'react';
 import * as cordis from '@deepseek-ai/cordis';
-import {Button, Input, SegmentedControl, Switch, Tag} from '@deepseek-ai/dsh-client-ui-primitives';
-import * as ui from '@deepseek-ai/dsh-client-ui-primitives';
+import {Button, Input, SegmentedControl, Switch, Tag} from '@deepseek-ai/dsh-client-ui-primitives/client';
+import * as ui from '@deepseek-ai/dsh-client-ui-primitives/client';
 import {composeInstalledBundle} from '../../../../packages/package-install/src/composition.ts';
 import type {Installation, InstallJob, Artifact, Permissions, PackageRevision} from '../../../../packages/package-install/src/contracts.ts';
 import {RefreshQueue} from '../../../../packages/plugin-registry/src/refresh.ts';

@@ -5,7 +5,7 @@ import type { ConnectionFetchRoute } from '@weft/upstream/packages/client/connec
 import type {} from '../../native-attachments/src/index.ts';
 
 /** Host services the deliverables routes name that a Weft deployment has no desktop for. */
-const DESKTOPLESS = ['connection', 'sessionController', 'sessionQuery', 'workspaceFiles'] as const;
+const DESKTOPLESS = ['connection', 'desktopFiles', 'sessionQuery', 'workspaceFiles'] as const;
 const noDesktop = () => { throw new Error('This deployment has no Host desktop'); };
 
 /**
@@ -17,9 +17,9 @@ const noDesktop = () => { throw new Error('This deployment has no Host desktop')
  */
 function DeliverablesHost(ctx: Context): void {
   ctx.provide('connection', {fetch: {register: (route: ConnectionFetchRoute) => ctx.effect(() => ctx.weftConnectionRoutes.register(route))}});
-  ctx.provide('sessionController', {
-    workspaceDesktop: () => ({name: 'Cloudflare', available: false, fileManager: null}),
-    workspacePathApplications: noDesktop, openWorkspacePath: noDesktop,
+  ctx.provide('desktopFiles', {
+    hostDesktop: () => ({name: 'Cloudflare', available: false, fileManager: null}),
+    applications: noDesktop, open: noDesktop,
   });
   ctx.provide('sessionQuery', {readEvent: noDesktop});
   ctx.provide('workspaceFiles', {stat: noDesktop});

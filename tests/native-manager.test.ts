@@ -28,7 +28,7 @@ test('inventory covers the pinned official profile and durable management retire
     profile.walkEntries(profile.officialProfile, row => {if (!row.group) expected.push(row.id);});
     expected.push('weft-javascript', 'weft-documents', 'weft-task-cards', 'weft-task-management', 'weft-task-sandbox');
     const presets = inventory.entries.filter(row => row.moduleName === 'cordis:agent-preset');
-    assert.deepEqual(presets.map(row => row.entryId).sort(), ['preset-cordis', 'preset-minimal', 'preset-ptc', 'preset-standard']);
+    assert.deepEqual(presets.map(row => row.entryId).sort(), ['preset-chat', 'preset-cordis', 'preset-minimal', 'preset-ptc', 'preset-standard']);
     const globals = inventory.entries.filter(row => row.moduleName !== 'cordis:agent-preset');
     assert.deepEqual(globals.map(row => row.entryId).sort(), expected.sort());
     assert.equal(new Set(inventory.entries.map(row => row.entryId)).size, inventory.entries.length);
@@ -40,12 +40,12 @@ test('inventory covers the pinned official profile and durable management retire
     assert.match(description('tool-bash'), /Agent presets/);
     assert.match(description('agent-loop'), /Mounted by Weft/);
     assert.equal(globals.find(row => row.entryId === 'ui-settings-account')?.enabled, false);
-    assert.equal(globals.find(row => row.moduleName === '@deepseek-ai/dsh-client-ui-settings-plugin-inventory')?.enabled, true);
+    assert.equal(globals.find(row => row.moduleName === '@deepseek-ai/dsh-client-ui-plugin-manager')?.enabled, true);
     assert.ok(inventory.entries.filter(row => row.entryId === 'preset-standard' || row.entryId === 'preset-cordis').every(row => row.fiberPhase === 'active'));
     assert.equal(inventory.agentPresets?.find(row => row.id === 'cordis')?.rows.find(row => row.entryId === 'tool-todo')?.fiberPhase, 'active');
     const bundles = await api.call<BundleInfo[]>('pluginManager/listBundles', {});
     assert.deepEqual(bundles.map(bundle => bundle.name), ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@weft/harness-profile', '@weft/dsh-im', '@weft/dsh-superagent', '@weft/worker-javascript', '@weft/worker-documents', '@weft/worker-task-management']);
-    assert.equal(bundles.find(bundle => bundle.name === '@weft/harness-profile')?.rows.length, 4);
+    assert.equal(bundles.find(bundle => bundle.name === '@weft/harness-profile')?.rows.length, 5);
     assert.deepEqual(bundles.filter(bundle => bundle.installed).flatMap(bundle => bundle.rows.map(row => row.rowId)).sort(), inventory.entries.map(row => row.entryId).sort());
     const plugins = await api.call<PluginInfo[]>('pluginManager/listPlugins', {});
     assert.equal(plugins.find(row => row.entryId === 'preset-standard')?.readOnlyReason, 'management-required');

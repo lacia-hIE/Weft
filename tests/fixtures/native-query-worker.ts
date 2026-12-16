@@ -1,6 +1,8 @@
 import {DurableObject} from 'cloudflare:workers';
 import {Context} from '@deepseek-ai/cordis';
-import Sessions, {SessionId, SessionSeq, type SessionEvent} from '@deepseek-ai/dsh-session';
+import Sessions from '@deepseek-ai/dsh-session-store';
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted';
+import {SessionId, SessionSeq, buildSessionHeader, type SessionEvent} from '@deepseek-ai/dsh-session';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import {createAssistantMessage, createUserMessage} from '@deepseek-ai/dsh-llm';
 import type {SessionSearchRequest, SessionEventSearchRequest} from '@deepseek-ai/dsh-session-query';
@@ -27,6 +29,7 @@ export class QueryDO extends DurableObject<Env> {
   private context(): Promise<Context> {
     return this.root ??= (async () => {
       const ctx = new Context();
+      await ctx.plugin(PersistedSessionData);
       await ctx.plugin(Sessions);
       await ctx.plugin(Projections);
       await ctx.plugin(SqliteSessionPersistence, {storage: this.ctx.storage});
@@ -44,7 +47,7 @@ export class QueryDO extends DurableObject<Env> {
         case 'seed':
           for (const [index, record] of input.records!.entries()) {
             const id = SessionId(record.id);
-            const header = {...ctx.sessions.prepare(id).header, createdAt: record.time ?? index + 1, cwd: '/workspace'};
+            const header = {...buildSessionHeader(id), createdAt: record.time ?? index + 1, cwd: '/workspace'};
             const writer = await ctx.sessionPersistence.create(header);
             try {await writer.append(messages(record.text, header.createdAt));} finally {await writer.close();}
           }
@@ -52,7 +55,7 @@ export class QueryDO extends DurableObject<Env> {
           break;
         case 'large': {
           const id = SessionId('large');
-          const header = {...ctx.sessions.prepare(id).header, cwd: '/workspace'};
+          const header = {...buildSessionHeader(id), cwd: '/workspace'};
           const writer = await ctx.sessionPersistence.create(header);
           try {
             await writer.append(Array.from({length: 80}, (_, index) => ({...messages('界'.repeat(20000) + (index === 79 ? ' last-page-needle' : ''), index + 1)[0]!, seq: SessionSeq(index)})));
@@ -77,7 +80,11 @@ export class QueryDO extends DurableObject<Env> {
           break;
         }
         case 'live': {
-          const session = ctx.sessions.create(SessionId(input.id!), {seed: messages(input.text!, 500), meta: {cwd: '/workspace', createdAt: 500}});
+          const data = await ctx.sessionData.create(SessionId(input.id!), {cwd: '/workspace', createdAt: 500}, {seed: messages(input.text!, 500)});
+          const session = ctx.sessions.prepare(data, {mode: 'create'});
+          await data.flush();
+          ctx.sessions.enter(session);
+          ctx.sessions.announce(session);
           value = {id: session.id};
           break;
         }
@@ -92,7 +99,7 @@ export class QueryDO extends DurableObject<Env> {
         case 'runtime-search': {
           const runtime = new Context();
           try {
-            await runtime.plugin(Sessions); await runtime.plugin(Projections);
+            await runtime.plugin(PersistedSessionData); await runtime.plugin(Sessions); await runtime.plugin(Projections);
             await runtime.plugin(SqliteSessionPersistence, {storage: this.ctx.storage});
             await installDurableSessionQuery(runtime, this.ctx.storage, 'runtime');
             value = await runtime.sessionQuery.searchSessions(input.query!);

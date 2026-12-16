@@ -1,1 +1,1 @@
-export * from "@deepseek-ai/dsh-client-ui-slots";
+export * from "@deepseek-ai/dsh-client-ui-slots/client";

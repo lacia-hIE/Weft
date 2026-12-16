@@ -10,6 +10,6 @@ const stub = resolve(import.meta.dirname, '../apps/web/src/official/node-browser
 export const browserLoaderResolver = {
   name: 'official-loader-browser-resolver',
   setup(builder) {
-    builder.onResolve({filter: /^node:(fs|fs\/promises|path|url)$/}, ({importer}) => importer.replaceAll('\\', '/').endsWith('/vendor/loader/src/resolve.ts') ? {path: stub} : undefined);
+    builder.onResolve({filter: /^node:(fs|fs\/promises|path|url|timers\/promises)$/}, ({importer}) => /\/vendor\/loader\/src\/(?:resolve|config\/tree)\.ts$/.test(importer.replaceAll('\\', '/')) ? {path: stub} : undefined);
   },
 };

@@ -35,7 +35,7 @@ test('the official change recorder compares a nested project without including s
     const before = new Set(await readdir('/tmp'));
 
     const {ctx, spawned, session: create} = await host.boot();
-    const session = create('changes', cwd);
+    const session = await create('changes', cwd);
     host.startTurn(session, 1);
     await host.settle(ctx, session);
     await host.mutate(ctx, session, 1, 'edit', {file_path: 'a.txt'}, 'a.txt', () => writeFile(join(cwd, 'a.txt'), 'l1\nl2 model\nl3\nl4\n'));

@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis';
+import DeepSeekAuth from '@deepseek-ai/dsh-deepseek-auth';
 import * as LlmDeepSeekApiKey from '@deepseek-ai/dsh-llm-deepseek-api-key';
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai';
 import { LlmError, type BuiltinLlmFailureCode, type StreamChunk } from '@deepseek-ai/dsh-llm';
@@ -70,6 +71,7 @@ const DEEPSEEK_PACKAGE = '@deepseek-ai/dsh-llm-deepseek-api-key';
 const deepseekConfig = (section: Record<string, unknown>) => ({...structuredClone(section), modelsMaxAgeMs: 0});
 
 export async function mountNativeModels(ctx: Context, sections: ModelSections): Promise<(next: ModelSections) => Promise<void>> {
+  if (!ctx.get('deepseekAuth')) await ctx.plugin(DeepSeekAuth);
   ctx.on('llm/stream', (_options, next) => redacted(next()));
   // DSH 0.2.2-rc.2's DeepSeek Search/Fetch API finds the API-key route's endpoint and key by this entry's id
   // and package name; under any other name it falls back to the official base and sends DEEPSEEK_API_KEY there.

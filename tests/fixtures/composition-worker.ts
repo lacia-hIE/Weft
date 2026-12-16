@@ -43,8 +43,8 @@ export class CompositionBench extends DurableObject<BenchEnv> {
       seq: agent.session.seq,
       selections: agent.session.snapshotEvents().filter(event => event.type === 'agent-preset/selected').map(event => event.data),
       selected: ctx.agentPresets.presetForSession(agent.session),
-      tools: ctx.tools.schemas(agent).map(tool => tool.name),
-      rootTools: ctx.tools.schemas().map(tool => tool.name),
+      tools: ctx.tools.getAll(agent).map(tool => tool.name),
+      rootTools: ctx.tools.getAll().map(tool => tool.name),
       scopes: ctx.agentPresets.inspectCompositions(agent.ctx),
     });
   }

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Button, SegmentedControl, SettingsForm, SettingsFormModel, settingsTextField, type SettingsFieldState, type SettingsFormScope, type SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Button, SegmentedControl, SettingsForm, SettingsFormModel, settingsTextField, type SettingsFieldState, type SettingsFormScope, type SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives/client';
 
 /**
  * The environment's workspace runtime on the Plugins page: where bash and

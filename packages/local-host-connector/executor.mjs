@@ -91,7 +91,7 @@ export function createExecutorController({ctx,agentOwner=ctx,file,request=fetch,
     // The native Agent scope owns these effects. Retain its guards if shutdown fails;
     // completed children release them with their scope instead of accumulating controller references.
     effects.push(agent.ctx.systemPrompt.section({name:'weft-executor',order:600,interpolate:false,text:()=>`${jobOf(agent)?.instructions??''}${root?'':'\nYou are a delegated worker. Return results to your parent; only the root worker reports or changes the cloud Ticket.'}`}));
-    const names=[...agent.ctx.tools.view(agent).restrictableNames];
+    const names=typeof agent.ctx.tools.view==='function'?[...agent.ctx.tools.view(agent).restrictableNames]:agent.ctx.tools.getAll(agent).map(tool=>tool.name);
     const allow=names.filter(name=>job.allow.some(pattern=>pattern.endsWith('*')?name.startsWith(pattern.slice(0,-1)):name===pattern));
     const cloudTools=job.tools.filter(tool=>root||tool.name==='orchestrator_read');
     effects.push(agent.ctx.tools.restrict({allow}));

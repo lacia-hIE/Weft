@@ -51,9 +51,9 @@ export class ComputerImageAttachments {
   request(ref: ImageAttachmentRef, target: ImageRequestTarget, signal?: AbortSignal): Promise<RequestImageAttachment> {
     return this.limiter.run(async () => {
       signal?.throwIfAborted();
-      if (![target.width, target.height, target.maxBytes].every(value => Number.isSafeInteger(value) && value > 0)) throw new AttachmentError('Invalid image request target.', 'INVALID_ATTACHMENT_REF');
+      if (![target.width, target.height, target.maxImageBytes, target.imageTargetBytes].every(value => Number.isSafeInteger(value) && value > 0) || target.imageTargetBytes > target.maxImageBytes) throw new AttachmentError('Invalid image request target.', 'INVALID_ATTACHMENT_REF');
       const source = await this.stored(ref, signal);
-      const variantId = ImageVariantId('sha256:' + createHash('sha256').update(JSON.stringify({version: IMAGE_TRANSFORM_VERSION, source: ref.attachmentId, width: target.width, height: target.height, maxBytes: target.maxBytes, qualities: IMAGE_ENCODING_QUALITIES, format: 'image/webp', anim: false})).digest('hex'));
+      const variantId = ImageVariantId('sha256:' + createHash('sha256').update(JSON.stringify({version: IMAGE_TRANSFORM_VERSION, source: ref.attachmentId, width: target.width, height: target.height, maxImageBytes: target.maxImageBytes, imageTargetBytes: target.imageTargetBytes, qualities: IMAGE_ENCODING_QUALITIES, format: 'image/webp', anim: false})).digest('hex'));
       let record = await this.variant(variantId);
       if (!record) {
         const projected = await this.available().project(source.data, target, signal);

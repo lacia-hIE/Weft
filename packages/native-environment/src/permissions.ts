@@ -1,5 +1,6 @@
 import { Context } from '@deepseek-ai/cordis';
-import Sessions from '@deepseek-ai/dsh-session';
+import Sessions from '@deepseek-ai/dsh-session-store';
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted';
 import AgentRegistry from '@deepseek-ai/dsh-agent';
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection';
 import ApprovalService from '@deepseek-ai/dsh-user-approval';
@@ -32,6 +33,7 @@ export async function openPermissionWorld(defaultPreset: string | undefined): Pr
   const ctx = new Context();
   try {
     const inspectOnly = () => Promise.reject(new Error('The permission catalog does not execute commands'));
+    await ctx.plugin(PersistedSessionData);
     await ctx.plugin(Sessions);
     await ctx.plugin(SessionProjectionRegistry);
     // Record the folds this world registers; read contexts register the permission fold themselves.

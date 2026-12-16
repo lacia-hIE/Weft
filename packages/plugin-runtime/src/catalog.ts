@@ -24,7 +24,8 @@ import * as ToolWeb from '@deepseek-ai/dsh-tool-web';
 import * as ToolBash from '@deepseek-ai/dsh-tool-bash';
 import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs';
 import * as ToolPresentation from '@deepseek-ai/dsh-agent-tool-presentation';
-import * as PtcExecutor from '@deepseek-ai/dsh-tool-executor-ptc';
+import * as PtcRegistry from '@deepseek-ai/dsh-tool-registry-ptc';
+import * as LatestReminder from '@deepseek-ai/dsh-latest-reminder';
 import WorkflowPtc from '@deepseek-ai/dsh-workflow-ptc';
 import * as ToolWorkflow from '@deepseek-ai/dsh-tool-workflow';
 import Terminals from '@deepseek-ai/dsh-terminal';
@@ -161,11 +162,18 @@ const entries: Entry[] = [
     mount: async (ctx, config) => {await ctx.plugin(ToolPresentation, ToolPresentation.Config(config as unknown as ToolPresentation.Config));},
   },
   {
-    id: 'tool-executor-ptc', package: '@deepseek-ai/dsh-tool-executor-ptc', module: PtcExecutor, title: 'PTC 执行器',
-    description: '官方 PTC 工具执行器；模型只见 run_code 与生成的 SDK，程序在每次运行独立的 Dynamic Worker 中执行。',
-    workspace: false, schema: PtcExecutor.Config, defaults: {},
-    validate: config => {PtcExecutor.Config(config);},
-    mount: async (ctx, config) => {await ctx.plugin(PtcExecutor, PtcExecutor.Config(config));},
+    id: 'tool-registry-ptc', package: '@deepseek-ai/dsh-tool-registry-ptc', module: PtcRegistry, title: 'PTC 工具注册表',
+    description: '官方 PTC 工具注册表；模型只见 run_code 与生成的 SDK，程序在每次运行独立的 Dynamic Worker 中执行。',
+    workspace: false, schema: PtcRegistry.Config, defaults: {},
+    validate: config => {PtcRegistry.Config(config);},
+    mount: async (ctx, config) => {await ctx.plugin(PtcRegistry, PtcRegistry.Config(config));},
+  },
+  {
+    id: 'latest-reminder', package: '@deepseek-ai/dsh-latest-reminder', module: LatestReminder, title: '当前时间提醒',
+    description: '官方对话时间与平台提醒；在用户输入后附加当前日期、星期与语言提示。',
+    workspace: false, schema: LatestReminder.Config, defaults: {},
+    validate: config => {LatestReminder.Config(config);},
+    mount: async (ctx, config) => {await ctx.plugin(LatestReminder, LatestReminder.Config(config));},
   },
   {
     id: 'workflow-ptc', module: WorkflowPtc, title: 'Workflow 引擎',

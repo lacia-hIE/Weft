@@ -103,7 +103,7 @@ test('mountNativeModels suppresses ModelListingCache background timers even when
     if (described) {
       await api.call('settings/update', {ns: 'llm-deepseek', patch: {modelsMaxAgeMs: 1_000}, expectedRevision: described.revision});
     }
-    const catalog = await api.call<{groups: {models: {id: string}[]}[]}>('session/modelCatalog', {});
+    const catalog = await api.call<{groups: {models: {id: string}[]}[]}>('models/catalog', {});
     assert.ok(catalog.groups.flatMap(g => g.models).some(m => m.id === 'deepseek-flash'));
     const callsAfterCatalog = listingCalls;
     assert.ok(callsAfterCatalog >= 1);

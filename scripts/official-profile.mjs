@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
  */
 export async function officialProfilePlugin() {
   const outfile = resolve('.generated/official-profile.mjs');
-  await build({entryPoints: ['packages/harness-profile/src/official.ts'], outfile, bundle: true, platform: 'node', format: 'esm', tsconfig: '.generated/upstream.source.tsconfig.json', logLevel: 'error'});
+  await build({entryPoints: ['packages/harness-profile/src/official.ts'], outfile, bundle: true, platform: 'node', format: 'esm', banner: {js: 'import {createRequire as __weftProfileRequire} from "node:module"; const require = __weftProfileRequire(import.meta.url);'}, tsconfig: '.generated/upstream.source.tsconfig.json', logLevel: 'error'});
   const profile = await import(`${pathToFileURL(outfile).href}?${Date.now()}`);
   const problems = profile.overlayProblems();
   if (problems.length) throw new Error(`The official profile overlay is incomplete:\n${problems.join('\n')}`);

@@ -86,6 +86,15 @@ const browserNodeModule = {
     builder.onResolve({filter: /^node:module$/}, () => ({path: resolve(upstreamDirectory, 'apps/web/src/node-module-stub.ts')}));
   },
 };
+const staticLinkedStore = {
+  name: 'official-static-linked-store',
+  setup(builder) {
+    builder.onLoad({filter: /packages\/client\/store\/src\/index\.ts$/}, ({path}) => ({
+      contents: "import * as exports from './client/index.ts';\nexport * from './client/index.ts';\nexport const __$dsh_client_module_manifest = { id: '@deepseek-ai/dsh-client-store', factory: () => ({ ...exports }) };\n",
+      loader: 'ts', resolveDir: resolve(path, '..'),
+    }));
+  },
+};
 const dynamicCordis = await build({ entryPoints: [resolve(upstreamDirectory,'vendor/cordis/src/index.ts')], bundle: true, format: 'esm', platform: 'browser', target: 'es2024', minify: true, write: false, tsconfig: '.generated/upstream.source.tsconfig.json' });
 writeFileSync('.generated/dynamic-cordis.ts', `export const cordisModule = ${JSON.stringify(dynamicCordis.outputFiles[0].text)};\n`);
 const nativeKernel = await build({entryPoints: ['packages/native-plugins/src/kernel.ts'], bundle: true, format: 'esm', platform: 'browser', target: 'es2024', minify: true, write: false, external: ['cloudflare:workers', 'node:*', 'weft:plugin-factory'], tsconfig: '.generated/upstream.source.tsconfig.json', plugins: [staticAttribution, nativeCompositionPlatform, nativeWebhookPlatform]});
@@ -96,7 +105,7 @@ const web = await build({
   outdir: 'dist/web', bundle: true, splitting: true, format: 'esm', platform: 'browser', target: 'es2022',
   tsconfig: '.generated/upstream.source.tsconfig.json', jsx: 'automatic', minify: true, metafile: true,
   define: { 'process.env.NODE_ENV': '"production"', 'process.versions.node': '"0.0.0"', 'process.execArgv': '[]', 'process.env.CORDIS_SHARED': 'undefined' },
-  plugins: [browserNodeModule, browserLoaderResolver, commonJsEntryPlatform],
+  plugins: [browserNodeModule, browserLoaderResolver, commonJsEntryPlatform, staticLinkedStore],
   loader: { '.woff2': 'dataurl', '.woff': 'dataurl', '.ttf': 'dataurl' },
 });
 // Compile the tiny DOM-only recovery entry independently. Its helper must not

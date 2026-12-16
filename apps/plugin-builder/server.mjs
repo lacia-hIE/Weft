@@ -51,7 +51,7 @@ function entryPath(value) {
   if (typeof value !== 'string' || !value || value.startsWith('/') || value.includes('\\') || value.split('/').includes('..') || value.includes('\0')) throw new Error('Invalid plugin entry path');
   return value;
 }
-const reactExports = ['Children', 'Component', 'Fragment', 'Profiler', 'PureComponent', 'StrictMode', 'Suspense', 'cloneElement', 'createContext', 'createElement', 'createFactory', 'createRef', 'forwardRef', 'isValidElement', 'lazy', 'memo', 'startTransition', 'useCallback', 'useContext', 'useDebugValue', 'useDeferredValue', 'useEffect', 'useId', 'useImperativeHandle', 'useInsertionEffect', 'useLayoutEffect', 'useMemo', 'useReducer', 'useRef', 'useState', 'useSyncExternalStore', 'useTransition', 'version'];
+const reactExports = ['Children', 'Component', 'Fragment', 'Profiler', 'PureComponent', 'StrictMode', 'Suspense', 'cloneElement', 'createContext', 'createElement', 'createRef', 'forwardRef', 'isValidElement', 'lazy', 'memo', 'startTransition', 'useCallback', 'useContext', 'useDebugValue', 'useDeferredValue', 'useEffect', 'useId', 'useImperativeHandle', 'useInsertionEffect', 'useLayoutEffect', 'useMemo', 'useReducer', 'useRef', 'useState', 'useSyncExternalStore', 'useTransition', 'version'];
 export async function buildPackage(input) {
   if (!input || !Array.isArray(input.packages) || input.packages.length > 32 || !safeName.test(input.name)) throw new Error('Invalid build request');
   const root = await mkdtemp(join(tmpdir(), 'weft-plugin-'));
@@ -100,7 +100,7 @@ export async function buildPackage(input) {
       if (!operation || typeof operation !== 'object' || Array.isArray(operation)) throw new Error('Invalid bundle patch operation');
       if (Object.keys(operation).some(key => !['id','insert','name','config','group','disabled','inject','intercept','isolate'].includes(key))) throw new Error('Unsupported bundle patch operation');
     }
-    const rows = applyEntryPatches([], patch, (message, ...args) => {throw new Error('Bundle patch targets an unavailable entry: '+message+' '+args.join(' '));});
+    const rows = applyEntryPatches([], patch, (message, ...args) => {throw new Error('Bundle patch targets an unavailable entry: '+message+' '+args.join(' '));}).data;
     const leaves = [], ids = new Set();
     const walk = (rows, off = false, depth = 0) => {
       if (!Array.isArray(rows) || depth > 8) throw new Error('Invalid bundle group');
@@ -179,11 +179,11 @@ export async function buildPackage(input) {
           builder.onResolve({filter:/^(?:zod|node:(?:crypto|buffer)|@deepseek-ai\/(?:dsh-(?:webhook|credentials|util-values|session)|schemastery))$/},args=>half==='host'?{path:args.path,namespace:'worker-host-module'}:undefined);
           builder.onLoad({filter:/.*/,namespace:'worker-host-module'},args=>({contents:`module.exports=__runtime.${hostModules[args.path]};`,loader:'js'}));
           builder.onResolve({filter: /^(?:node:|cloudflare:|https?:|data:)/}, args=>({errors:[{text:'Unsupported import: '+args.path}]}));
-          builder.onResolve({filter: /^(?:react(?:\/jsx(?:-dev)?-runtime)?|@deepseek-ai\/cordis|@deepseek-ai\/dsh-tools|@deepseek-ai\/dsh-client-ui-primitives)$/}, args=>({path: args.path, namespace:'native-platform'}));
+          builder.onResolve({filter: /^(?:react(?:\/jsx(?:-dev)?-runtime)?|@deepseek-ai\/cordis|@deepseek-ai\/dsh-tools|@deepseek-ai\/dsh-client-ui-primitives(?:\/client)?)$/}, args=>({path: args.path, namespace:'native-platform'}));
           builder.onLoad({filter: /.*/, namespace:'native-platform'}, args => {
             if (args.path==='react') return half==='client' ? {contents:'export default __runtime.React;'+reactExports.map(name=>`export const ${name}=__runtime.React.${name};`).join('')} : {errors:[{text:'React requires a Client entry'}]};
             if (args.path.startsWith('react/')) return half==='client' ? {contents:'export const Fragment=__runtime.React.Fragment;export function jsx(type,{children,...props},key){return __runtime.React.createElement(type,{...props,key},children)};export const jsxs=jsx;export const jsxDEV=jsx;'} : {errors:[{text:'React requires a Client entry'}]};
-            if (args.path==='@deepseek-ai/dsh-client-ui-primitives') return half==='client' ? {contents:'module.exports=__runtime.ui;',loader:'js'} : {errors:[{text:'UI primitives require a Client entry'}]};
+            if (args.path==='@deepseek-ai/dsh-client-ui-primitives'||args.path==='@deepseek-ai/dsh-client-ui-primitives/client') return half==='client' ? {contents:'module.exports=__runtime.ui;',loader:'js'} : {errors:[{text:'UI primitives require a Client entry'}]};
             const exports=args.path==='@deepseek-ai/cordis' ? cordisExports : ['defineTool'];
             const namespace=args.path==='@deepseek-ai/cordis' ? 'cordis' : 'tools';
             return {contents:exports.map(name=>`export const ${name}=__runtime.${namespace}.${name};`).join('')};

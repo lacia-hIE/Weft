@@ -45,7 +45,7 @@ export class InstalledPackageRuntime {
     if (!allow && !deny?.length) {previous?.dispose(); this.limits.delete(agent); return;}
     const own = agent.id === this.source.sessionId ? this.managed!.tools : [];
     const matches = (patterns: readonly string[], name: string) => patterns.some(pattern => pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : name === pattern);
-    const inherited = agent.ctx.tools.schemas(scopeParentOf(agent)).map(tool => tool.name);
+    const inherited = agent.ctx.tools.getAll(scopeParentOf(agent)).map(tool => tool.name);
     const filter: {allow?: string[]; deny?: string[]} = {};
     if (allow) {
       filter.allow = inherited.filter(name => own.includes(name) || matches(allow, name));

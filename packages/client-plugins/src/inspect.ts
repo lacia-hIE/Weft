@@ -1,4 +1,5 @@
 import type { Context } from "@deepseek-ai/cordis";
+import { projectToolSchema } from "@deepseek-ai/dsh-tools";
 import * as InspectTools from "@deepseek-ai/dsh-tool-cordis";
 import { CordisInspectRegistryService } from "@weft/upstream/packages/extensions/cordis-host-runner/src/inspect-registry.ts";
 import {
@@ -87,7 +88,7 @@ export async function mountClientInspection(ctx: Context): Promise<void> {
         ],
       },
       query: async (_method, _input, context) =>
-        ({ tools: ctx.tools.schemas(context.agent) }) as unknown as JsonValue,
+        ({ tools: ctx.tools.getAll(context.agent).map(tool => projectToolSchema(tool, true)) }) as unknown as JsonValue,
     }),
   );
   await ctx.plugin(InspectTools);

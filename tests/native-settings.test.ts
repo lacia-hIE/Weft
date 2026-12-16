@@ -98,19 +98,19 @@ test('production ignores all legacy model bindings and uses only user model sett
     assert.match(JSON.stringify(provider.value), /api.deepseek.com/);
     assert.doesNotMatch(JSON.stringify(settings), /legacy-host|legacy.test/);
     assert.deepEqual(await api.call('credentials/describe', {refs: ['DEEPSEEK_API_KEY']}), {DEEPSEEK_API_KEY: {configured: false, writable: true}});
-    const catalog = await api.call<{default: {model: string}}>('session/modelCatalog', {});
+    const catalog = await api.call<{default: {model: string}}>('models/catalog', {});
     assert.equal(catalog.default.model, 'deepseek-flash');
     await api.call('session/create', {request: {sessionId: 'user-model'}});
-    assert.equal((await prompt()).result.error?.code, 'session/provider-credentials-unavailable');
+    assert.equal((await prompt()).result.error?.code, 'models/provider-credentials-unavailable');
     await api.call('settings/update', {ns: 'llm-deepseek', patch: {baseURL: 'https://user.test/anthropic'}, expectedRevision: 0});
-    assert.equal((await prompt()).result.error?.code, 'session/provider-credentials-unavailable');
+    assert.equal((await prompt()).result.error?.code, 'models/provider-credentials-unavailable');
     assert.equal(calls.length, 0);
     await api.call('credentials/set', {ref: 'DEEPSEEK_API_KEY', value: 'user-owned-fixture'});
     assert.equal((await prompt()).result.ok, true);
     assert.equal((await idle()).status, 200);
     assert.deepEqual(calls, [{url: 'https://user.test/anthropic/v1/messages', key: 'user-owned-fixture'}]);
     await api.call('credentials/unset', {ref: 'DEEPSEEK_API_KEY'});
-    assert.equal((await prompt()).result.error?.code, 'session/provider-credentials-unavailable');
+    assert.equal((await prompt()).result.error?.code, 'models/provider-credentials-unavailable');
     assert.equal(calls.length, 1, 'a warm Agent must not use an old snapshot or a host credential');
   } finally {await runtime.dispose();}
 });

@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Response } from 'miniflare';
 import type { WorkspaceValue, WorkspaceCreateValue, WorkspaceFollowFrame, WorkspaceBaseline } from '@deepseek-ai/dsh-api-workspace-controller/types';
-import type { SessionControlFrame, SessionCreateValue, ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types';
+import type { SessionControlFrame, SessionCreateValue } from '@deepseek-ai/dsh-api-session-controller/types';
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types';
 import { createRuntime, tenantId, url } from './helpers/miniflare.ts';
 import { nativeClient } from './helpers/native.ts';
 
@@ -86,7 +87,7 @@ test('native Workspace commands, real directories, membership, pins, archival an
       }
       assert.equal(titleSeen, true, 'other native projection updates may precede the title');
     } finally { await control.close(); }
-    const catalog = await api.call<ModelCatalog>('session/modelCatalog', {});
+    const catalog = await api.call<ModelCatalog>('models/catalog', {});
     assert.deepEqual(catalog.default, {provider: 'validation', model: 'scripted'});
     assert.equal(catalog.groups[0]!.models[0]!.id, 'scripted');
   } finally { await stream?.close(); await runtime.dispose(); await rm(directory, {recursive: true, force: true}); }

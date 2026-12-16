@@ -1,7 +1,9 @@
 import * as SessionStats from '@deepseek-ai/dsh-session-stats';
 import * as SessionTurnOutline from '@deepseek-ai/dsh-session-turn-outline';
 import { Context } from '@deepseek-ai/cordis';
-import Sessions, { type Session, type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session';
+import Sessions from '@deepseek-ai/dsh-session-store';
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted';
+import { type Session, type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import Title from '@deepseek-ai/dsh-session-title';
 import {installDurableSessionQuery} from '../../native-query/src/index.ts';
@@ -59,6 +61,7 @@ export async function createSessionReader(storage: DurableObjectStorage, promote
     }
   }
   try {
+    await ctx.plugin(PersistedSessionData);
     await ctx.plugin(ReaderSessions);
     await ctx.plugin(Projections);
     // Install the original fold on the read side too. No Agent or writer is

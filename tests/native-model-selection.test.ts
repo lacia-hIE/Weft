@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Response, type V4FetchHandler } from 'miniflare';
-import type { SessionProjectionsValue, ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types';
+import type { SessionProjectionsValue } from '@deepseek-ai/dsh-api-session-controller/types';
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types';
 import { createRuntime, tenantId, url } from './helpers/miniflare.ts';
 import { nativeClient } from './helpers/native.ts';
 
@@ -27,7 +28,7 @@ test('native model selection drives actual requests, persists intent and rejects
     assert.equal(response.status, 200); // serialized read waits for the real native turn
   };
   try {
-    const catalog = await api.call<ModelCatalog>('session/modelCatalog', {});
+    const catalog = await api.call<ModelCatalog>('models/catalog', {});
     assert.ok(catalog.groups[0]!.models.some(model => model.id === 'deepseek-v4-pro'));
     await api.call('session/create', {request: {sessionId: 'choice'}});
     const blank = await projections();
@@ -112,7 +113,7 @@ test('selectModel validates only the target provider credentials on cold and liv
       request: {sessionId: 'third-party', provider: 'provider-nokey', model: 'model-missing'},
     });
     assert.equal(coldMissing.result.ok, false);
-    assert.equal(coldMissing.result.error?.code, 'session/provider-credentials-unavailable');
+    assert.equal(coldMissing.result.error?.code, 'models/provider-credentials-unavailable');
 
     // 3. Start the live Host with a turn on provider-a, then remove provider-a's key and switch to provider-b.
     await api.call('session/prompt', {
@@ -128,7 +129,7 @@ test('selectModel validates only the target provider credentials on cold and liv
       request: {sessionId: 'third-party', provider: 'provider-nokey', model: 'model-missing'},
     });
     assert.equal(liveMissing.result.ok, false);
-    assert.equal(liveMissing.result.error?.code, 'session/provider-credentials-unavailable');
+    assert.equal(liveMissing.result.error?.code, 'models/provider-credentials-unavailable');
 
     const liveSelected = await api.call<{selected: {provider: string; model: string}}>('session/selectModel', {
       request: {sessionId: 'third-party', provider: 'provider-b', model: 'model-b'},

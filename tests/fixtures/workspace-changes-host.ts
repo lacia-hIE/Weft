@@ -6,7 +6,9 @@
 import { spawn } from 'node:child_process';
 import { isAbsolute, join } from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session';
+import SessionStore from '@deepseek-ai/dsh-session-store';
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted';
+import { SessionId } from '@deepseek-ai/dsh-session';
 import * as WorkspaceChanges from '@deepseek-ai/dsh-workspace-changes';
 import { CONTAINER_SH, GIT } from '../../packages/workspace/src/container-commands.ts';
 export { changes, endTurn, mutate, settle, startTurn } from '@weft/upstream/packages/deliverables/workspace-changes/tests/support.ts';
@@ -43,7 +45,15 @@ export async function boot() {
     resolve: async (path: string, options: {cwd?: string}) => ({path: isAbsolute(path) ? path : join(options.cwd ?? '/', path)}),
     processPath: (target: {path: string}) => target.path,
   });
+  await ctx.plugin(PersistedSessionData);
   await ctx.plugin(SessionStore);
   await ctx.plugin(WorkspaceChanges, WorkspaceChanges.Config({} as WorkspaceChanges.Config));
-  return {ctx, spawned, session: (id: string, cwd: string) => ctx.sessions.create(SessionId(id), {meta: {cwd}})};
+  return {ctx, spawned, session: async (id: string, cwd: string) => {
+    const data = await ctx.sessionData.create(SessionId(id), {cwd});
+    const session = ctx.sessions.prepare(data, {mode: 'create'});
+    await data.flush();
+    ctx.sessions.enter(session);
+    ctx.sessions.announce(session);
+    return session;
+  }};
 }

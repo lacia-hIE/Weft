@@ -1,5 +1,6 @@
 import {Context} from '@deepseek-ai/cordis';
-import Sessions from '@deepseek-ai/dsh-session';
+import Sessions from '@deepseek-ai/dsh-session-store';
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import {ApiSessionList} from '@weft/upstream/packages/api/session-controller/src/list.ts';
 import {EnvironmentSessionPersistence, type SearchPersistencePorts} from './persistence.ts';
@@ -13,6 +14,7 @@ export class NativeSessionSearch {
     this.ready = (async () => {
       const ctx = new Context();
       try {
+        await ctx.plugin(PersistedSessionData);
         await ctx.plugin(Sessions);
         await ctx.plugin(Projections);
         await ctx.plugin(EnvironmentSessionPersistence, ports);

@@ -2,7 +2,18 @@
 
 Application versions use `vX.Y.Z`; local connector versions are independent. See [release policy](docs/releases.md). Entries describe released behavior; planned work does not imply availability.
 
-## [0.2.2-rc.4](https://github.com/lacia-hIE/Weft/releases/tag/v0.2.2-rc.4) — Unreleased / 未发布
+## [0.3.0-rc.2](https://github.com/lacia-hIE/Weft/releases/tag/v0.3.0-rc.2) — Unreleased / 未发布
+
+- Targets DSH `0.3.0-rc.2` (`3c8592f5417a5cb74e52832ac656260f3a3b58ee`). 0.3.0 changes Session storage wiring, Remote namespaces (`models/*`, `desktopFiles/*`, `fileReferences/*`), tool registries (`tool-registry-native` / `tool-registry-ptc`), React 19 client modules, and preset rows, so Sessions created under 0.2.2 (and 0.2.1) keep readable history but no longer execute. Custom presets automatically migrate `tool-executor-ptc` → `tool-registry-ptc` and `tool-office` → `tool-document`. Both container image tags change; publish them before deploying.
+- 适配 DSH `0.3.0-rc.2`（`3c8592f5417a5cb74e52832ac656260f3a3b58ee`）。0.3.0 调整了会话存储装配、Remote 命名空间（`models/*`、`desktopFiles/*`、`fileReferences/*`）、工具注册表（`tool-registry-native` / `tool-registry-ptc`）、React 19 客户端模块与预设行，因此 0.2.2（及 0.2.1）时期创建的会话保留可读历史但不再继续运行。自定义预设自动将 `tool-executor-ptc` 迁移为 `tool-registry-ptc`、将 `tool-office` 迁移为 `tool-document`。两份容器镜像标签均有变化，部署前需发布。
+
+- Adds the official **Chat mode** (`chat`) preset (`standard`, `chat`, `ptc`, `minimal`, `cordis`), adopts automatic Web search routing (DeepSeek server-side Messages search by default on DeepSeek routes, with DeepSeek Search API selectable), upgrades Web to React 19.3.1 + CodeMirror 6, and aligns image byte caps (`maxImageBytes` / `imageTargetBytes`) and structured PTC output with upstream 0.3.0.
+- 新增官方「聊天模式」（`chat`）预设（共 `standard`、`chat`、`ptc`、`minimal`、`cordis` 五个预设），Web 搜索默认改为自动路由（DeepSeek 模型默认走服务端搜索，仍可选择 DeepSeek Search API），前端升级至 React 19.3.1 与 CodeMirror 6，并同步上游 0.3.0 的图片硬上限（`maxImageBytes` / `imageTargetBytes`）与结构化 PTC 输出。
+
+- Local connector `0.6.0` supports DSH `0.3.0-rc.2` (Node `^24.22.3 || >=26.13.1`); `0.5.x` and earlier accept 0.2.2 only. Upgrade the connector before upgrading local DSH.
+- 本地连接插件 `0.6.0` 支持 DSH `0.3.0-rc.2`（Node `^24.22.3 || >=26.13.1`）；`0.5.x` 及更早版本只接受 0.2.2。升级本机 DSH 前先升级连接插件。
+
+## [0.2.2-rc.4](https://github.com/lacia-hIE/Weft/releases/tag/v0.2.2-rc.4) — 2026-11-17
 
 - Targets DSH `0.2.2-rc.4`. rc.4 only adds the `CONTENT_REFUSED` model failure code, so Sessions created under Weft 0.2.2-rc.3, rc.2 or rc.1 keep running on their saved composition. Presets are republished for the new runtime with unchanged rows; 0.2.1 Sessions still do not run. Both container image tags change; publish them before deploying.
 - 适配 DSH `0.2.2-rc.4`。rc.4 只新增模型失败码 `CONTENT_REFUSED`，因此 Weft 0.2.2-rc.3、rc.2 与 rc.1 时期创建的会话按保存的配置继续运行；预设以新运行时重新发布，行内容不变；0.2.1 时期的会话仍不能运行。两份容器镜像标签均有变化，部署前需发布。

@@ -13,8 +13,8 @@ import {applyEntryConfig, composeInstalledBundle, entrySchemas, type EntrySchema
 import { Context, Inject, type Fiber, type Plugin } from '@deepseek-ai/cordis';
 import Timer from '@deepseek-ai/cordis-plugin-timer';
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
-import Tools from '@deepseek-ai/dsh-tools';
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native';
+import Tools, { projectToolSchema } from '@deepseek-ai/dsh-tools';
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-registry-native';
 import { executeToolCall } from '../../harness-runtime/src/tool-call.ts';
 import { guardedPlugin, isPlugin, normalizeHandler, sandboxDefineTool, sandboxRegisterTool } from '@weft/upstream/packages/extensions/cordis-host-runner/src/guard.ts';
 // This module is supplied by WorkerLoader, never evaluated in the supervisor.
@@ -212,8 +212,8 @@ export class PluginFacet extends DurableObject<KernelEnv, KernelProps> {
     async metadata() {
         await this.prepare();
         return wire({
-            ...await this.describe(), tools: this.root!.tools.schemas().map(schema => {
-                const definition = this.root!.tools.get(schema.name)!;
+            ...await this.describe(), tools: this.root!.tools.getAll().map(definition => {
+                const schema = projectToolSchema(definition, false);
                 return { ...schema, outputSchema: definition.output.schema, hasPresentation: !!definition.output.presentationMeta, ...(definition.timeoutMs === undefined ? {} : { timeoutMs: definition.timeoutMs }), ...(this.managedSessions?.isScoped(schema.name) ? { scoped: true } : {}) };
             })
         });

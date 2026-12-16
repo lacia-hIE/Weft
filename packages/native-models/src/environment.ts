@@ -1,11 +1,11 @@
 import { Context } from '@deepseek-ai/cordis';
-import LlmRuntime, { type LlmAdapter } from '@deepseek-ai/dsh-llm';
+import LlmRuntime, { ReasoningEffortId, type LlmAdapter } from '@deepseek-ai/dsh-llm';
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol';
 import { credentialRef } from '@deepseek-ai/dsh-credentials';
-import { buildModelCatalog } from '@weft/upstream/packages/api/session-controller/src/catalog.ts';
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types';
+import { ModelController } from '@weft/upstream/packages/api/settings-controller/src/models.ts';
 import Typert from '../../../.generated/official-typert-registry.js';
 import llmRemote from '../../../.generated/official-remotes/packages/llm/llm/typert.remote-client.js';
+import settingsRemote from '../../../.generated/official-remotes/packages/api/settings-controller/typert.remote-client.js';
 import { invokeAgentRemote } from '../../harness-runtime/src/remote-dispatch.ts';
 import { EnvironmentCredentialReader } from '../../native-environment/src/index.ts';
 import { HarnessHome, type HarnessHomeFacts } from '../../native-environment/src/harness-home.ts';
@@ -21,7 +21,7 @@ export interface EnvironmentModelHost {
   validationAdapter?: () => LlmAdapter;
 }
 
-export const isEnvironmentModelEndpoint = (endpoint: string) => endpoint === 'session/modelCatalog' || Object.hasOwn(llmRemote.methods, endpoint);
+export const isEnvironmentModelEndpoint = (endpoint: string) => endpoint === 'models/catalog' || Object.hasOwn(llmRemote.methods, endpoint);
 
 /**
  * The official model providers held by the environment: the configurable
@@ -40,6 +40,13 @@ export class EnvironmentModelWorld {
         await ctx.plugin(LlmRuntime);
         await ctx.plugin(HarnessHome, this.host.harnessHome());
         await ctx.plugin(EnvironmentCredentialReader, (ref: string) => this.host.resolveCredential(credentialRef(ref)));
+        ctx.provide('agentDefaultModel', {
+          currentSelection: () => {
+            const {reasoningEffort, ...route} = defaultSelectionOf(this.host.models(), undefined);
+            return {...route, ...(reasoningEffort === undefined ? {} : {reasoningEffort: ReasoningEffortId(reasoningEffort)})};
+          },
+        } as never);
+        await ctx.plugin(ModelController);
         // Validation builds add a scripted route beside the configured providers; the directory stays the deployment's.
         if (this.host.validationAdapter) ctx.llm.registerAdapter(['validation'], this.host.validationAdapter());
         const commit = await mountNativeModels(ctx, this.host.models());
@@ -55,9 +62,8 @@ export class EnvironmentModelWorld {
   async invoke(endpoint: string, args: unknown, signal: AbortSignal): Promise<unknown> {
     if (!isEnvironmentModelEndpoint(endpoint)) throw new RemoteError('gateway/method-unavailable', 'Unknown model method', {endpoint});
     const {ctx} = await this.open();
-    if (endpoint !== 'session/modelCatalog') return invokeAgentRemote(ctx, llmRemote, endpoint, args, signal);
-    const {reasoningEffort, ...route} = defaultSelectionOf(this.host.models(), undefined);
-    return buildModelCatalog(ctx, {...route, ...(reasoningEffort === undefined ? {} : {reasoningEffort})} as ModelCatalog['default']);
+    if (endpoint === 'models/catalog') return invokeAgentRemote(ctx, settingsRemote, endpoint, args, signal);
+    return invokeAgentRemote(ctx, llmRemote, endpoint, args, signal);
   }
   async dispose(): Promise<void> {
     const opened = this.opened;

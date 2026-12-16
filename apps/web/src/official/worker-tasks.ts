@@ -1,5 +1,5 @@
 import React from 'react';
-import {Button, DisclosureRow, IconPlayOutlineRegular, IconChecklistOutlineRegular, Modal} from '@deepseek-ai/dsh-client-ui-primitives';
+import {Button, DisclosureRow, IconPlayOutlineRegular, IconChecklistOutlineRegular, Modal} from '@deepseek-ai/dsh-client-ui-primitives/client';
 import type {JavaScriptStatus, JavaScriptList, JavaScriptSummary} from '../../../../packages/workspace/src/javascript.ts';
 
 import {WorkerTaskStore, unfinished} from './worker-task-store.ts';

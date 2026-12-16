@@ -1,5 +1,5 @@
 import React from 'react';
-import { Button, Input, Switch, type SettingsFormScope } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Button, Input, Switch, type SettingsFormScope } from '@deepseek-ai/dsh-client-ui-primitives/client';
 
 /**
  * Settings → MCP servers: the environment's remote MCP servers over Weft's

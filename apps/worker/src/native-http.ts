@@ -379,6 +379,12 @@ export async function handleNativeRequest(request: Request, env: Env, principal:
       const {value} = await (await target.stub.nativeFileUpload(target.scope, args)).json() as {value: unknown};
       return Response.json({type: 'server-response', rpcId, result: {ok: true, value: method.result.create().parse(value)}}, {headers: {'cache-control': 'private, no-store'}});
     }
+    if (endpoint === 'desktopFiles/canOpen' || endpoint === 'desktopFiles/applications') {
+      const method = fileRemote.methods[endpoint];
+      method.input({strict: true}).create().parse(payload.args);
+      const value = endpoint === 'desktopFiles/canOpen' ? false : [];
+      return Response.json({type: 'server-response', rpcId, result: {ok: true, value: method.result.create().parse(value)}}, {headers: {'cache-control': 'private, no-store'}});
+    }
     if (endpoint.startsWith('workspaceFiles/')) {
       if (endpoint === 'workspaceFiles/changes' || !Object.hasOwn(fileRemote.methods, endpoint)) {
         throw new RemoteError('gateway/method-unavailable', 'Unknown file method', {endpoint});
@@ -449,14 +455,6 @@ export async function handleNativeRequest(request: Request, env: Env, principal:
     }
     let value: unknown;
     switch (endpoint) {
-      case 'session/canOpenWorkspacePath': {
-        sessionRemote.methods[endpoint].input({strict: true}).create().parse(payload.args);
-        value = false; break;
-      }
-      case 'session/workspacePathApplications': {
-        sessionRemote.methods[endpoint].input({strict: true}).create().parse(payload.args);
-        value = []; break;
-      }
       case 'session/create': {
         const {request: input} = sessionRemote.methods[endpoint].input({strict: true}).create().parse(payload.args);
         let sessionId = input.sessionId ?? SessionId(crypto.randomUUID());
@@ -579,7 +577,7 @@ export async function handleNativeRequest(request: Request, env: Env, principal:
     const failure = remoteErrorOf(error) ?? (error instanceof z.ZodError
       ? {code: 'gateway/bad-request', message: 'Invalid Remote arguments', details: {}}
       : error instanceof ModelConfigurationError && error.code === 'MODEL_NOT_CONFIGURED'
-      ? {code: 'session/provider-credentials-unavailable', message: error.message, details: {}}
+      ? {code: 'models/provider-credentials-unavailable', message: error.message, details: {}}
       : {code: 'gateway/internal', message: 'Host operation failed', details: {}});
     if (failure.code === 'gateway/internal' && failure.message === 'Host operation failed') {
       console.error('weft.native.operation.failed', {endpoint, rpcId,

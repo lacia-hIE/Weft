@@ -2,6 +2,7 @@ import { build } from "esbuild";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve, relative } from "node:path";
 import { pathToFileURL } from "node:url";
+import ts from "typescript";
 
 // Generate the official Remote ABI outside the immutable upstream checkout.
 // Use the same pinned TypeScript compiler as the official generator.
@@ -30,8 +31,61 @@ const registrations = new WorkspaceTypertGenerator(source.directory).discover(
   ["host"],
   (manifest) => !!manifest.exports?.["./remote"],
 );
+// Weft does not install optional native LibreOffice binaries; office-kit's
+// @Remote surface (render, getGeneration) does not use libreoffice-kit types,
+// but Typert inspects all public class signatures on the service.
+const libreOfficeStub = resolve(output, "libreoffice-kit-stub.d.ts");
+writeFileSync(
+  libreOfficeStub,
+  [
+    "export interface Converter {}",
+    "export interface ConverterOptions { resolveEnginePackage?: unknown }",
+    "export interface RuntimeInfo { version?: string }",
+    "export interface EditorDocument {}",
+    "export interface EditorEvent {}",
+    "export interface EditorInfo {}",
+    "export interface EditorViewport {}",
+    "export interface OpenDocumentOptions { options?: ConverterOptions }",
+    "export interface PresentationControl {}",
+    "",
+  ].join("\n"),
+);
+const upstreamBase = ts.readConfigFile(
+  resolve(source.directory, "tsconfig.base.json"),
+  ts.sys.readFile,
+).config;
+const upstreamHost = ts.readConfigFile(
+  resolve(source.directory, "tsconfig.host.json"),
+  ts.sys.readFile,
+).config;
+const typertHostConfig = resolve(output, "typert.host.tsconfig.json");
+const typertPaths = Object.fromEntries(
+  Object.entries(upstreamBase.compilerOptions?.paths ?? {}).map(([name, targets]) => [
+    name,
+    targets.map((target) => relative(output, resolve(source.directory, target))),
+  ]),
+);
+typertPaths["@deepseek-ai/libreoffice-kit"] = ["./libreoffice-kit-stub.d.ts"];
+typertPaths["@deepseek-ai/libreoffice-kit/editor"] = ["./libreoffice-kit-stub.d.ts"];
+const typertReferences = (upstreamHost.references ?? []).map((ref) => ({
+  ...ref,
+  path: relative(output, resolve(source.directory, ref.path)),
+}));
+writeFileSync(
+  typertHostConfig,
+  JSON.stringify(
+    {
+      extends: relative(output, resolve(source.directory, "tsconfig.host.json")),
+      compilerOptions: { paths: typertPaths },
+      references: typertReferences,
+    },
+    null,
+    2,
+  ) + "\n",
+);
 const model = new WorkspaceAnalyzer({
   root: source.directory,
+  hostConfig: relative(source.directory, typertHostConfig),
   packages: registrations.map((row) => row.package),
   faces: ["host"],
   checkDiagnostics: false, // This matches the official bundle-free generator.

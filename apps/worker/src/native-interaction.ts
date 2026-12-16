@@ -1,5 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session';
+import Sessions from '@deepseek-ai/dsh-session-store';
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted';
+import { SessionId } from '@deepseek-ai/dsh-session';
 import {NativeSessionReferenceResolver} from '../../../packages/native-query/src/reference-resolver.ts';
 import type {SessionReferenceMetadata, SessionReferenceSummary} from '../../../packages/native-query/src/reference-metadata.ts';
 import SessionSkillCatalog from '@weft/upstream/packages/api/session-controller/src/skill-catalog.ts';
@@ -60,13 +62,14 @@ export async function mountNativeInteraction(ctx: Context, env: Env, storage: Du
  * read-only query world; this object's own Sessions are excluded (an object never calls itself).
  */
 async function mountSessionReferences(ctx: Context, env: Env, storage: DurableObjectStorage, scope: SessionScope, owner: ControlScope): Promise<void> {
-  const references = ctx.isolate('sessions').isolate('sessionPersistence').isolate('sessionQuery').isolate('weftSessionSearchDatabase');
+  const references = ctx.isolate('sessionData').isolate('sessions').isolate('sessionPersistence').isolate('sessionQuery').isolate('weftSessionSearchDatabase');
   let listed: {at: number; rows: Promise<{id: string; root: string}[]>} | undefined;
   const owners = () => {
     // One candidate listing reads many pages; share one owner snapshot across them briefly.
     if (!listed || Date.now() - listed.at > 2_000) listed = {at: Date.now(), rows: controlFor(env, owner).nativeSessionOwners(owner).then(rows => rows.filter(row => row.root !== scope.sessionId))};
     return listed.rows;
   };
+  await references.plugin(PersistedSessionData);
   await references.plugin(Sessions);
   const target = async (sessionId: string) => {
     const root = (await owners()).find(row => row.id === sessionId)?.root;

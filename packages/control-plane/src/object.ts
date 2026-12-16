@@ -94,6 +94,7 @@ import type { ContainerInstance } from '../../workspace/src/object.ts';
 import type { WorkspaceShell } from '../../workspace/src/runtime-choice.ts';
 import { sessionAddress, type SessionScope } from '../../tenant/src/index.ts';
 import sessionRemote from '../../../.generated/official-remotes/packages/api/session-controller/typert.remote-client.js';
+import settingsRemote from '../../../.generated/official-remotes/packages/api/settings-controller/typert.remote-client.js';
 import questionRemote from '../../../.generated/official-remotes/packages/interaction/user-questions/typert.remote-client.js';
 import type {UserQuestionProjectionView} from '@deepseek-ai/dsh-user-questions/types';
 import {conversationalQuestions, validateQuestionAnswer, type HostUserQuestion} from '../../native-plugins/src/user-questions.ts';
@@ -944,8 +945,8 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
       return catalogs.flat();
     }
     if (method === 'modelCatalog') {
-      sessionRemote.methods['session/modelCatalog'].input({strict: true}).create().parse(raw);
-      const {value} = await (await this.nativeModelRemote(scope, 'session/modelCatalog', raw)).json() as {value: unknown};
+      settingsRemote.methods['models/catalog'].input({strict: true}).create().parse(raw);
+      const {value} = await (await this.nativeModelRemote(scope, 'models/catalog', raw)).json() as {value: unknown};
       return value;
     }
     if (method === 'list') {

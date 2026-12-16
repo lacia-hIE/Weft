@@ -39,7 +39,7 @@ test('the official Harness UI reaches connected native services everywhere excep
   for (const tab of await page.getByRole('tab').all()) { await tab.click({timeout: 2_000}).catch(() => {}); await page.waitForTimeout(500); }
   // Every settings section of the official dialog.
   await page.getByRole('button', {name: 'Settings', exact: true}).click();
-  for (const section of ['General', 'Models', 'Built-in plugins', 'Agent presets']) {
+  for (const section of ['General', 'Models', 'Agent presets']) {
     await page.getByRole('button', {name: section, exact: true}).click();
     await page.waitForTimeout(700);
   }

@@ -24,22 +24,17 @@ test('global plugins show deployment wiring and policy switches persist through 
   await page.getByRole('button', {name: 'Plugins', exact: true}).click({timeout: 45_000});
   await page.getByRole('button', {name: 'View Core plugins', exact: true}).click();
   await expect(policy.getByRole('switch')).not.toBeChecked();
-  await page.reload();
-  await page.getByRole('button', {name: 'Settings', exact: true}).click({timeout: 45_000});
-  await page.getByRole('button', {name: 'Built-in plugins', exact: true}).click();
-  const globals = page.locator('[data-plugin-scope="global"]');
+  const rows = page.locator('[data-plugin-rows]');
   const snapshot = await rpc('pluginInventory/list', {});
   expect(snapshot.entries.length).toBeGreaterThan(150);
-  await expect(globals).toHaveAttribute('data-plugin-count', String(snapshot.entries.length));
-  await globals.getByRole('button', {name: 'Global plugins', exact: true}).click();
-  await expect(globals.locator('[data-plugin-entry="session-projection-cache"]')).toContainText('Not implemented');
-  await expect(globals.locator('[data-plugin-entry="subprocess"]')).toContainText('Platform replacement');
-  await expect(globals.locator('[data-plugin-entry="command-feedback"]')).toContainText('Disabled for Session loading');
+  await expect(rows.locator('[data-plugin-row="session-projection-cache"]')).toContainText('Not implemented');
+  await expect(rows.locator('[data-plugin-row="subprocess"]')).toContainText('Platform replacement');
+  await expect(rows.locator('[data-plugin-row="command-feedback"]')).toContainText('Disabled for Session loading');
   await rpc('pluginManager/setPluginEnabled', {id: 'command-feedback', enabled: true});
-  await expect(globals.locator('[data-plugin-entry="command-feedback"]')).toContainText('Enabled for Session loading');
-  await page.getByRole('searchbox', {name: 'Search plugins', exact: true}).fill('mcp-resources');
-  await expect(globals).toHaveAttribute('data-plugin-count', '1');
-  await expect(globals.locator('[data-plugin-entry]')).toHaveCount(1);
+  await expect(rows.locator('[data-plugin-row="command-feedback"]')).toContainText('Enabled for Session loading');
+  await expect(policy.getByRole('switch')).toBeChecked();
+  await page.getByRole('searchbox', {name: 'Filter components', exact: true}).fill('mcp-resources');
+  await expect(rows.locator('[data-plugin-row]')).toHaveCount(1);
 });
 
 test('the official Plugins page renders actual profile entries, persists preset enablement and saves the native Agent loop form', async ({page, request}) => {

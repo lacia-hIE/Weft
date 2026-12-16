@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState, type ReactNode } from "react";
 import YAML from 'yaml';
 import { api, post, tenantPath } from "./api.ts";
 import { BrandWordmark, Button, DisclosureRow, FishLogo, ICON_SYMBOLS, Input, Menu, Modal, Tag, IconCodeOutlineRegular, IconPlusOutlineRegular, IconUserOutlineRegular } from "./runtime/primitives.ts";
-import {ConfigField} from '@weft/upstream/packages/client/ui-primitives/src/ConfigField.tsx';
+import {ConfigField} from '@weft/upstream/packages/client/ui-primitives/src/client/ConfigField.tsx';
 import type { EnvironmentRecord } from "../../../packages/control-plane/src/contracts.ts";
 import "./environments.css";
 import {LocalHostDialog} from "./local-host-dialog.tsx";

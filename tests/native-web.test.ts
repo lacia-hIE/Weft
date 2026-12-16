@@ -74,12 +74,12 @@ test('web_fetch refuses non-public IP literal targets before any request', {time
 });
 
 test('web_search uses the environment DeepSeek endpoint and model key resolved through the native credential seam', {timeout: 120_000}, async () => {
-  // rc.2 defaults to the Search API at the configured DeepSeek origin, never the official host with a custom key.
+  // 0.3.0 routes DeepSeek models to server-side Messages search by default, using the environment's configured endpoint and key.
   assert.match(await fetchTurn('weft release', 'web_search'), /SearchResultAlpha/);
-  assert.deepEqual(searchApiCalls, [{path: '/v1/tools/search', key: 'Bearer web-fixture'}]);
-  // Legacy Messages search stays selectable and uses the same endpoint and key.
-  assert.match(await fetchTurn('weft release', 'web_search', {searchProvider: 'deepseek-official'}), /SearchResultAlpha/);
   assert.deepEqual(searchKeys, ['web-fixture'], 'the search request carries the key saved in the environment Models settings');
+  // The Search API stays selectable and uses the same configured DeepSeek origin and key.
+  assert.match(await fetchTurn('weft release', 'web_search', {searchProvider: 'deepseek-search-api'}), /SearchResultAlpha/);
+  assert.deepEqual(searchApiCalls, [{path: '/v1/tools/search', key: 'Bearer web-fixture'}]);
 });
 
 test('rc.2 Search and Fetch APIs use native settings and credentials, and reject credential redirects',{timeout:120_000},async()=>{

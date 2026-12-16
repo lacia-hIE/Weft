@@ -1,9 +1,8 @@
 import { Context, Service } from '@deepseek-ai/cordis';
+import type { PluginLocalizedMeta } from '@deepseek-ai/dsh-package-manifest';
 import pluginMeta from '../../../.generated/plugin-meta.json';
 import { prebuiltPluginPackages } from '../../plugin-runtime/src/catalog.ts';
 
-type LocalizedText = Record<string, string>;
-interface PluginLocalizedMeta { title?: LocalizedText; description?: LocalizedText }
 const packages = pluginMeta.packages as Record<string, PluginLocalizedMeta>;
 const rows = pluginMeta.rows as Record<string, string>;
 

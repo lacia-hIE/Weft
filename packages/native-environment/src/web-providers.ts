@@ -1,4 +1,5 @@
 import { Context } from '@deepseek-ai/cordis';
+import DeepSeekAuth from '@deepseek-ai/dsh-deepseek-auth';
 import WebRuntime from '@deepseek-ai/dsh-web';
 import * as WebSearchDeepSeek from '@deepseek-ai/dsh-web-search-deepseek';
 import * as WebDeepSeekApi from '@deepseek-ai/dsh-web-deepseek-api';
@@ -26,6 +27,7 @@ const PROVIDER_ROWS = [
 export async function listWebProviders(): Promise<unknown> {
   const ctx = new Context();
   try {
+    await ctx.plugin(DeepSeekAuth);
     await ctx.plugin(WebRuntime);
     const loader = await workerdLoader(ctx, Object.fromEntries(PROVIDER_ROWS.map(row => [row.name, row.module])));
     for (const row of PROVIDER_ROWS) await createEntry(loader, {id: row.id, name: row.name, config: {}});

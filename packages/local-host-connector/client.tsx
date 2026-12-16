@@ -1,5 +1,5 @@
 import React,{useCallback,useEffect,useId,useState,type ReactNode} from 'react';
-import {Button,Input,Switch,Tag} from '@deepseek-ai/dsh-client-ui-primitives';
+import {Button,Input,Switch,Tag} from '@deepseek-ai/dsh-client-ui-primitives/client';
 import metadata from './package.json' with {type:'json'};
 import {connectionStyles} from './client-styles.ts';
 import {DirectoryBrowser} from './native-directory.js';

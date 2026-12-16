@@ -64,7 +64,7 @@ export class NativePluginBench extends DurableObject<Env> {
       }, input.installed);
       const group = host.ctx.plugin({name: 'native-plugin-bench', apply() {}});
       this.fiber = await startHostHalf(group, plugin, error => {throw error;});
-      return {tools: host.ctx.tools.schemas().map(tool => tool.name), runId};
+      return {tools: host.ctx.tools.getAll().map(tool => tool.name), runId};
     }
     if (action === 'invoke') return this.handlers.get(input.method!)!(input.args);
     if (action === 'tool') {
@@ -74,7 +74,7 @@ export class NativePluginBench extends DurableObject<Env> {
     }
     if (action === 'cancel') this.toolController?.abort(new Error('Cancelled by the test user'));
     if (action === 'stop') {this.runId = undefined; await this.fiber?.dispose(); this.fiber = undefined;}
-    return {tools: host.ctx.tools.schemas().map(tool => tool.name), handlers: [...this.handlers.keys()]};
+    return {tools: host.ctx.tools.getAll().map(tool => tool.name), handlers: [...this.handlers.keys()]};
   }
 }
 export class NativePluginHost extends WorkerEntrypoint<Env, {owner: string; runId: string}> {

@@ -1,5 +1,7 @@
 import {Context} from '@deepseek-ai/cordis';
-import Sessions, {SessionId} from '@deepseek-ai/dsh-session';
+import Sessions from '@deepseek-ai/dsh-session-store';
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted';
+import {SessionId} from '@deepseek-ai/dsh-session';
 import WorkspaceRegistry, {WorkspaceId, workspaceDomainSpec, workspaceDomainState, workspaceRecord} from '@deepseek-ai/dsh-workspace';
 import {WorkspaceCommands} from '@weft/upstream/packages/api/workspace-controller/src/commands.ts';
 import {WorkspaceFeed, workspaceView} from '@weft/upstream/packages/api/workspace-controller/src/feed.ts';
@@ -49,6 +51,7 @@ export class NativeWorkspaces {
       adoptLocalRegistry(storage);
       const ctx = new Context();
       try {
+        await ctx.plugin(PersistedSessionData);
         await ctx.plugin(Sessions);
         await mountDurableStorage(ctx, storage);
         await ctx.plugin(EnvironmentSessionPersistence, host.persistence);

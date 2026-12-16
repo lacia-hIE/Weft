@@ -38,7 +38,6 @@ import {WorkspaceServices} from '../../../packages/workspace/src/services.ts';
 import type {PluginPlan} from '../../../packages/plugin-registry/src/types.ts';
 import {mountOfficialTeam} from '../../../packages/native-bundles/src/runtime.ts';
 import {mountNativeSubagents, type SubagentLimits} from '../../../packages/native-subagents/src/index.ts';
-import SessionFileReferences from '@weft/upstream/packages/api/session-controller/src/file-references.ts';
 import {ComputerFileReferences} from '../../../packages/native-files/src/references.ts';
 import {mountWorkspaceShell} from '../../../packages/workspace/src/subprocess.ts';
 import {WorkerPtcRuntime} from '../../../packages/native-ptc/src/index.ts';
@@ -166,7 +165,7 @@ export async function sessionRuntime(env: Env, storage: DurableObjectStorage, sc
       if (workspaceId !== null) {
         const workspace = {tenantId: scope.tenantId, workspaceId, ...(scope.environmentId ? {environmentId: scope.environmentId} : {})};
         await mountWorkspace(ctx, {scope: workspace, transport: env.WORKSPACES.getByName(workspaceAddress(workspace)), cwd, fileTools: !presentation});
-        if (presentation) {await ctx.plugin(ComputerFileReferences); await ctx.plugin(SessionFileReferences);}
+        if (presentation) await ctx.plugin(ComputerFileReferences);
         // Oversized tool results spill into the workspace, where the model reads them back with the file tools.
         if (presentation) {
           const files = env.WORKSPACES.getByName(workspaceAddress(workspace));

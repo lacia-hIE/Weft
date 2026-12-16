@@ -169,7 +169,7 @@ const optionalBundles = [].map(id => {
 writeFileSync(resolve(output, 'official-optional-bundles.json'), JSON.stringify(optionalBundles, null, 2) + '\n');
 
 // Versions whose module identity is owned by the running platform.
-const packagePlatformVersions = {react: '18.3.1'};
+const packagePlatformVersions = {react: '19.3.1'};
 for (const [name, path] of Object.entries({
   '@deepseek-ai/cordis': 'vendor/cordis/package.json',
   '@deepseek-ai/dsh-tools': 'packages/core/tools/package.json',

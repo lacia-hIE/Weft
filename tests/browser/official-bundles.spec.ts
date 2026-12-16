@@ -22,6 +22,7 @@ test('built-in Agent Teams: the conversation menu saves Team mode per Session an
   await conversation.click({timeout: 45000});
   const teamSwitch = async () => {
     await page.getByRole('button', {name: /^Select model, current /}).click({timeout: 45000});
+    await page.locator('[data-model-menu-pane="agent-team"]').click();
     return page.getByRole('switch', {name: 'Enable agent teamwork', exact: true});
   };
   let toggle = await teamSwitch();

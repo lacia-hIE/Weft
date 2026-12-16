@@ -1,5 +1,6 @@
 import { build } from "tsdown";
 import { tsImport } from "tsx/esm/api";
+import { registerHooks } from "node:module";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { resolve, relative } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -35,14 +36,28 @@ const remotePaths = JSON.parse(
   ),
 ).compilerOptions.paths;
 const configPath = resolve(root, ".generated/official-ui.source.tsconfig.json");
+const allPaths = { ...sourcePaths, ...remotePaths };
 writeFileSync(
   configPath,
   JSON.stringify(
-    { compilerOptions: { paths: { ...sourcePaths, ...remotePaths } } },
+    { compilerOptions: { paths: allPaths } },
     null,
     2,
   ) + "\n",
 );
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const exact = allPaths[specifier]?.[0];
+    if (exact) return nextResolve(pathToFileURL(resolve(root, ".generated", exact)).href, context);
+    const srcMatch = /^(@deepseek-ai\/[^/]+)\/(.+)$/.exec(specifier);
+    if (srcMatch && allPaths[srcMatch[1]]?.[0]) {
+      const entry = resolve(root, ".generated", allPaths[srcMatch[1]][0]);
+      const pkgDir = entry.replace(/\/src(?:\/.*)?$/, "");
+      return nextResolve(pathToFileURL(resolve(pkgDir, srcMatch[2])).href, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
 // The official Web build's public client values: the DeepSeek Harness brand and
 // title, and the exact upstream commit and version these bundles are built from.
 Object.assign(process.env, {

@@ -15,7 +15,7 @@ test('official preset roster and declaration views reflect real environment prof
   const api = nativeClient(() => runtime);
   try {
     const roster = await api.call<{presets: {id: string; isDefault: boolean; broken?: string}[]}>('agentPresets/list', {});
-    assert.deepEqual(roster.presets.map(row => row.id), ['standard', 'ptc', 'minimal', 'cordis'], 'the official presets in their official order');
+    assert.deepEqual(roster.presets.map(row => row.id), ['standard', 'chat', 'ptc', 'minimal', 'cordis'], 'the official presets in their official order');
     // Every official preset composes: PTC, workflow and the persistent shell run on Computer backends.
     assert.deepEqual(roster.presets.filter(row => row.broken !== undefined).map(row => row.id), [], JSON.stringify(roster));
     assert.equal(roster.presets.find(row => row.isDefault)?.id, 'standard');

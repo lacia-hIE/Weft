@@ -1,5 +1,7 @@
 import {Context} from '@deepseek-ai/cordis';
-import Sessions, {SessionId} from '@deepseek-ai/dsh-session';
+import Sessions from '@deepseek-ai/dsh-session-store';
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted';
+import {SessionId} from '@deepseek-ai/dsh-session';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import Typert from '../../../.generated/official-typert-registry.js';
 import {z} from 'zod';
@@ -15,12 +17,13 @@ import {ComputerFileSystem} from '../../workspace/src/provider.ts';
 import type {WorkspaceScope, WorkspaceTransport} from '../../workspace/src/protocol.ts';
 import {remoteStream} from '../../harness-runtime/src/remote-stream.ts';
 
-export type NativeFileEndpoint = Exclude<keyof typeof remote.methods, 'workspaceFiles/changes'>;
+export type NativeFileEndpoint = Exclude<Extract<keyof typeof remote.methods, `workspaceFiles/${string}`>, 'workspaceFiles/changes'>;
 
 /** Read-only native Host world: actual header lookup and file service, no Agent or writer. */
 export async function createNativeFileHost(storage: DurableObjectStorage, scope: WorkspaceScope, sessionId: string, transport: WorkspaceTransport) {
   const ctx = new Context();
   try {
+    await ctx.plugin(PersistedSessionData);
     await ctx.plugin(Sessions);
     await ctx.plugin(Projections);
     await ctx.plugin(Typert);

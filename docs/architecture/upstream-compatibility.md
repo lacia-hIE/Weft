@@ -1,8 +1,8 @@
 # Harness 兼容性与维护
 
-当前目标为 **DSH `0.2.2-rc.4`**，提交 `3f321d32bfe382212a8ed8785c1d47a5a300aa23`。这是固定的适配基线，不随 npm `latest` 或上游分支自动更新；云端内核、原版前端和 Remote ABI 一起升级。
+当前目标为 **DSH `0.3.0-rc.2`**，提交 `3c8592f5417a5cb74e52832ac656260f3a3b58ee`。这是固定的适配基线，不随 npm `latest` 或上游分支自动更新；云端内核、原版前端和 Remote ABI 一起升级。
 
-0.2.2 相对 0.2.1 含破坏性变化，云端运行时不执行 0.2.1 来源的修订。rc.2 可以原地读取 rc.1 的会话日志，rc.3 不改会话与持久化契约，rc.4 只新增 `CONTENT_REFUSED` 失败码，因此 rc.1 至 rc.3 时期创建的会话在 rc.4 运行时继续运行（见下文）。本地 Host 连接插件 0.5.2 接受 `0.2.2-rc.1` 至 `0.2.2-rc.4`，0.5.1 接受 rc.1 与 rc.2，0.5.0 只接受 rc.1。连接协议仍为 3。CI 对这四个版本分别启动 npm 发布的原版 Web Host，并以 `desktop` profile 验证桌面 Host 启动方式、原生文件、Git、PTY 与刷新恢复；它们要求 Node 24.9 或更高。`engines.dsh` 仍是安装器、Host、中继及 UI 共用的精确清单，不接受未经审查的后续版本。
+0.3.0 相对 0.2.2 含破坏性变化（会话存储与持久化拆分、`models/*` 与 `desktopFiles/*` Remote 命名空间、`tool-registry-native` / `tool-registry-ptc`、React 19 客户端模块与预设定义），云端运行时不执行 0.2.2 及 0.2.1 来源的修订，旧会话保留可读的 V4 历史。本地 Host 连接插件 0.6.0 接受 `0.3.0-rc.2`，连接协议仍为 3。CI 启动 npm 发布的原版 Web Host，并以 `desktop` profile 验证桌面 Host 启动方式、原生文件、Git、PTY 与刷新恢复；它要求 Node `^24.22.3 || >=26.13.1`。`engines.dsh` 仍是安装器、Host、中继及 UI 共用的精确清单，不接受未经审查的后续版本。
 
 upstream.lock.json 固定 commit。服务端插件、模型协议、浏览器内核、UI 控件与样式从同一份源码构建。prepare-upstream.mjs 保留用户现有 checkout，必要时使用独立固定副本；所有公共及内部导入均指向同一副本。管理的副本若版本不匹配或有 tracked 修改则停止。升级需显式审查兼容契约。
 
@@ -32,6 +32,23 @@ Weft 实现 Access、DO 存储、Workspace FileSystem、凭据、HTTP/SSE 和发
 vendor 使用独立声明；上游 repeat-tool-reminder 的 broad-union 类型问题、仅类型引用的 Node Gateway 也通过声明边界消费。生产仍打包原始模块，Weft 核心代码保持严格检查，相关行为由 workerd 测试覆盖。
 
 Cordis 兼容不自动提供浏览器、Node 主机、进程或真实 Shell 能力。扩展任意生态包时先判定宿主需求，建立适配与验收后加入目录。
+
+## 0.2.2-rc.4 → 0.3.0-rc.2 的兼容范围
+
+0.2.2-rc.4（`3f321d32bfe382212a8ed8785c1d47a5a300aa23`）→ 0.3.0-rc.2（`3c8592f5417a5cb74e52832ac656260f3a3b58ee`）包含跨大版本的接口与前端重构。`packages/harness-runtime/src/revision.ts` 清空 `reviewedSources`，0.2.2 与 0.2.1 时期发布的修订保留可读 V4 历史但不再继续执行；官方预设与环境自定义预设自动迁移并重新发布。
+
+| 上游变化 | Weft 适配 |
+| --- | --- |
+| `dsh-session-store` 与 `dsh-session-data-persisted` 拆分；`working-directory-context` 拆出独立插件；`buildForkSeed` 移回 `@deepseek-ai/dsh-session` | 读侧与工作区/文件/权限/查询世界同步挂载 `SessionDataPersisted`；会话世界通过 overlay 加载 `working-directory-context`；`session-reference` metadata 与 `buildForkSeed` 对齐新导出 |
+| 模型目录与凭据错误迁至 `models/*` Remote（`models/catalog`、`models/provider-credentials-unavailable`）；新增 `@deepseek-ai/dsh-deepseek-auth` | `native-models` 与 `web-providers` 自动挂载 `DeepSeekAuth`；`ModelController` 与 `settingsRemote` 承接 `models/catalog`；`superagent` 改从 `@deepseek-ai/dsh-api-settings-controller/types` 导入 `ModelCatalog` |
+| 桌面打开接口迁至 `desktopFiles/*`；`fileReferences/list` 移至独立 `file-reference` Remote | `native-http.ts` 在 `sessionRemote` 之前处理 `desktopFiles/canOpen` 与 `desktopFiles/applications`；`agent-remotes.ts` 经 `file-reference` Remote 路由；`workspace/changes.ts` 提供 `desktopFiles` stub |
+| 工具注册表改名为 `tool-registry-native` / `tool-registry-ptc`，移除 `tools.schemas()` 与 `tools.view()`；预设新增 `chat` 模式（`latest-reminder`），`tool-office` 改名为 `tool-document` | `native-plugins`、`package-install`、`client-plugins` 与 `local-host-connector` 改为 `tools.getAll()` + `projectToolSchema`；目录加入 `latest-reminder` 与 `tool-registry-ptc`；`preset-migration.ts` 将 0.2.2 自定义预设的 `tool-executor-ptc` 与 `tool-office` 自动迁移 |
+| 图片投影 `ImageRequestTarget` 改为 `maxImageBytes`（硬上限，1×1 仍超限时抛 `IMAGE_REQUEST_TOO_LARGE`）+ `imageTargetBytes`（软目标）；PTC 结果改为 `output` + `outputTruncated` | `native-attachments` 实现硬上限缩图循环与新缓存键；`native-ptc` 适配 `RESERVED_BINDING_WORDS` 与结构化输出截断 |
+| Web 升级 React 19.3.1；`ui-react` / `ui-slots` / `ui-primitives` / `ui-dockkit` 改为 `immediately: true` 动态模块；`dsh-client-store` 要求 `staticLinked` 清单；移除「设置 → 内置插件」页；`directory-picker-auto` 读取 `__DSH_DIRECTORY_PICKER_BACKEND__` | `apps/web/src/runtime` 与 `apps/web/src/official` 切换至 React 19 与 `/client` 导出；`build.mjs` 为 `dsh-client-store` 注入 `__$dsh_client_module_manifest`；`entry.ts` 声明 `{kind: 'browse'}`；移除 `plugin-inventory-platform.mjs` 废弃分支，插件清单由「插件 → 基础插件」查看 |
+| Web 搜索在未显式配置时按模型路由自动选择（DeepSeek 模型默认走服务端搜索 `deepseek-official`，其他路由走 `deepseek-search-api`） | 沿用原版路由与设置页；`ui-agent-team` 开关迁入模型菜单子面板；`deepseek-chat-import` 随 `web-app` 禁用列表屏蔽 |
+| 构建链：`office-kit/remote` 依赖可选原生 `@deepseek-ai/libreoffice-kit` 类型；`ui-sidebar-documentpreview` 依赖 CodeMirror 6 与 `dsh-util-code-language` 源码导出 | `generate-official-remotes.mjs` 提供环境类型 stub 并保留 tsconfig `references`；`build-official-ui.mjs` 注册 `@deepseek-ai/*` 源码解析 hook；安装 CodeMirror 6、React 19.3.1、`@earendil-works/pi-ai@1.9.0` 等依赖 |
+
+依赖与固定提交均有变化，两份容器镜像标签同步更新。
 
 ## 0.2.2-rc.3 → 0.2.2-rc.4 的兼容范围
 

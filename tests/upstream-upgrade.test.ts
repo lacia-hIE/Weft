@@ -10,17 +10,14 @@ import {migratePresetSpec} from '../packages/control-plane/src/preset-migration.
 import upstream from '../upstream.lock.json';
 import type {SessionCreateValue,SessionFollowFrame} from '@deepseek-ai/dsh-api-session-controller/types';
 
-/** Sources of DSH 0.2.1-alpha.4 and 0.2.1-rc.2 through rc.5, which 0.2.2 no longer runs. */
-const rc1='66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db';
-const rc2='ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c';
-const rc3='38a6a5c965aa99ab525161efb7cc5cf1fe62fced';
-const retired=['86a402200d95fecef4529d969836f1fe13c6cb0d','687f282e8625c6b8d11ff58211a90524be2e4317','1f81c047fc48fa190a683e469daa699857e9afe8','504a01a9578abc2c6f1fb896b1dc322c9fe24f66','b830ec950faba0a46dda564be3e2d854afed94f1'];
-test('the pinned 0.2.2-rc.4 runtime also runs 0.2.2-rc.3, rc.2 and rc.1 revisions, and nothing older',()=>{
-  assert.equal(upstream.commit,'3f321d32bfe382212a8ed8785c1d47a5a300aa23');
+/** Sources of DSH 0.2.1 and 0.2.2, which 0.3.0 no longer runs. */
+const retired=[
+  '86a402200d95fecef4529d969836f1fe13c6cb0d','687f282e8625c6b8d11ff58211a90524be2e4317','1f81c047fc48fa190a683e469daa699857e9afe8','504a01a9578abc2c6f1fb896b1dc322c9fe24f66','b830ec950faba0a46dda564be3e2d854afed94f1',
+  '66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db','ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c','38a6a5c965aa99ab525161efb7cc5cf1fe62fced','3f321d32bfe382212a8ed8785c1d47a5a300aa23',
+];
+test('the pinned 0.3.0-rc.2 runtime runs only 0.3.0-rc.2 revisions, and nothing older',()=>{
+  assert.equal(upstream.commit,'3c8592f5417a5cb74e52832ac656260f3a3b58ee');
   assert.ok(supportsAgentRuntime(upstream.commit));
-  assert.ok(supportsAgentRuntime(rc3),'rc.4 only adds the CONTENT_REFUSED failure code');
-  assert.ok(supportsAgentRuntime(rc2),'rc.3 and rc.4 change no Session or persistence contract');
-  assert.ok(supportsAgentRuntime(rc1),'rc.2 and later read rc.1 Session logs in place');
   for(const source of retired)assert.equal(supportsAgentRuntime(source),false,source);
   assert.equal(supportsAgentRuntime('an-earlier-upstream'),false);assert.equal(supportsAgentRuntime('future-unreviewed-runtime'),false);
 });
@@ -58,8 +55,8 @@ test('new Sessions skip blank Sessions retained from an incompatible runtime and
   }finally{await runtime.dispose();await rm(directory,{recursive:true,force:true});}
 });
 
-test('a Session retained from 0.2.1-rc.5 keeps its history but no longer runs, while its custom preset moves to the current runtime',{timeout:120_000},async()=>{
-  const previous='b830ec950faba0a46dda564be3e2d854afed94f1';
+test('a Session retained from 0.2.2-rc.4 keeps its history but no longer runs, while its custom preset moves to the current runtime',{timeout:120_000},async()=>{
+  const previous='3f321d32bfe382212a8ed8785c1d47a5a300aa23';
   const directory=await mkdtemp(join(tmpdir(),'weft-upstream-'));
   const options={browser:true,scriptPath:'dist/environment-storage-worker.js'};
   let runtime=createRuntime(directory,options);const api=nativeClient(()=>runtime);
@@ -106,25 +103,17 @@ test('presets published under 0.2.1 drop the merged list_agents row and keep sub
   assert.equal(spec.plugins.length,4,'the published revision is not modified');
 });
 
-for(const [release,source] of [['0.2.2-rc.1',rc1],['0.2.2-rc.2',rc2],['0.2.2-rc.3',rc3]] as const)test(`a Session created under ${release} keeps running on 0.2.2-rc.4`,{timeout:120_000},async()=>{
-  const directory=await mkdtemp(join(tmpdir(),'weft-upstream-rc-'));
-  const options={browser:true,scriptPath:'dist/environment-storage-worker.js'};
-  let runtime=createRuntime(directory,options);const api=nativeClient(()=>runtime);
-  const sessionId=`session-${release.replaceAll(".","-")}`;
-  const prompt=async(text:string)=>{
-    const stream=await api.follow(sessionId);assert.equal((await stream.next()).type,'snapshot');
-    try {
-      await api.call('session/prompt',{request:{sessionId,requestId:crypto.randomUUID(),mode:'queue',content:[{type:'text',text}]}});
-      for(;;){const frame=await stream.next();if(frame.type==='event'&&frame.event.type==='turn/end'){assert.equal((frame.event.data as {reason?:{kind:string}}).reason?.kind,'completed');break;}}
-    }finally{await stream.close();}
-  };
-  try {
-    await api.call('session/create',{request:{sessionId}});await prompt('BEFORE_UPGRADE');
-    const seeded=await runtime.dispatchFetch(url('alpha','/_fixture/session-revision'),{method:'POST',body:JSON.stringify({scope:{tenantId:tenantId('alpha'),environmentId:'default',sessionId},commit:source})});
-    assert.equal(seeded.status,200);
-    await runtime.dispose();runtime=createRuntime(directory,options);
-    await prompt('AFTER_UPGRADE');
-  }finally{await runtime.dispose();await rm(directory,{recursive:true,force:true});}
+test('presets published under 0.2.2 rename tool-executor-ptc and tool-office to their 0.3.0 ids',()=>{
+  const spec={id:'custom',name:'Custom',persona:'',workspaceId:'default',allowClientPlugins:false,plugins:[
+    {id:'tool-executor-ptc',config:{}},
+    {id:'tool-office',config:{},disabled:true},
+    {id:'tool-todo',config:{}},
+  ]};
+  assert.deepEqual(migratePresetSpec(spec).plugins,[
+    {id:'tool-registry-ptc',config:{}},
+    {id:'tool-document',config:{},disabled:true},
+    {id:'tool-todo',config:{}},
+  ]);
 });
 
 test('presets composed with the former optional Team bundle drop its rows; Teams is a root composition in rc.2',()=>{

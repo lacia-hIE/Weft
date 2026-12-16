@@ -14,7 +14,7 @@ export class PluginRegistry {
     this.plugins = registrations.flatMap(bundle => {
       if (bundles.has(bundle.manifest.name)) throw new Error('Duplicate bundle: '+bundle.manifest.name);
       bundles.add(bundle.manifest.name);
-      const rows = applyEntryPatches([], bundle.patch as Parameters<typeof applyEntryPatches>[1], message => {throw new Error(message);});
+      const rows = applyEntryPatches([], bundle.patch as Parameters<typeof applyEntryPatches>[1], message => {throw new Error(message);}).data;
       if (rows.length !== bundle.plugins.length) throw new Error('Bundle declarations do not match its native patch: '+bundle.manifest.name);
       for (const row of rows) {
         if (row.group || !bundle.plugins.some(plugin => plugin.id === row.id && plugin.name === row.name)) throw new Error('Unregistered native patch row: '+row.id);

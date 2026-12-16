@@ -7,7 +7,7 @@ import {MANAGEABLE_PROFILE_ROWS} from './management.ts';
 const fail = (message: string, ...args: unknown[]) => { throw new Error(`Official profile patch failed: ${message} ${args.join(' ')}`); };
 
 /** The official Web profile as the original Host composes it: the `base` and `web-app` bundle patches. */
-export const officialProfile: readonly EntryOptions[] = applyEntryPatches([], [...bundles.base, ...bundles['web-app']] as PatchOptions[], fail);
+export const officialProfile: readonly EntryOptions[] = applyEntryPatches([], [...bundles.base, ...bundles['web-app']] as PatchOptions[], fail).data;
 
 /** Every entry, nested group rows included, with the path of groups above it. */
 export function walkEntries(entries: readonly EntryOptions[], visit: (entry: EntryOptions, groups: readonly string[]) => void, groups: readonly string[] = []): void {
@@ -21,7 +21,7 @@ const rows: {id: string; name: string}[] = [];
 walkEntries(officialProfile, entry => rows.push({id: entry.id, name: entry.name}));
 
 /** The profile after Weft's overlay: only `LOADED` rows stay enabled. */
-export const officialEntries: readonly EntryOptions[] = applyEntryPatches(officialProfile as EntryOptions[], overlayPatches(rows), fail);
+export const officialEntries: readonly EntryOptions[] = applyEntryPatches(officialProfile as EntryOptions[], overlayPatches(rows), fail).data;
 
 const isExpression = (value: unknown): boolean => value !== null && typeof value === 'object' && '__jsExpr' in value;
 function containsExpression(value: unknown): boolean {

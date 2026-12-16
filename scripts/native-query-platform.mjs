@@ -30,7 +30,7 @@ export const nativeQueryPlatform = {
         ['await openSearchDatabase(this.config.path, this.config.journalMode)', 'this.ctx.weftSessionSearchDatabase.open()'],
         ["      let began = false\n      try {\n        db.exec('BEGIN IMMEDIATE')\n        began = true", '      try {\n        this.ctx.weftSessionSearchDatabase.transactionSync(() => {'],
         ["        db.exec('COMMIT')\n      } catch (error: unknown) {", '        })\n      } catch (error: unknown) {'],
-        ["        /* v8 ignore next -- a BEGIN failure has no transaction to roll back; the common wrapper still reports it. */\n        if (began) {\n          /* v8 ignore next 5 -- ROLLBACK failure requires a SQLite double fault; the original failure remains actionable. */\n          try {\n            db.exec('ROLLBACK')\n          } catch {\n            // The original SQLite failure remains the actionable cause.\n          }\n        }\n", ''],
+        ["        /* v8 ignore next -- a BEGIN failure has no transaction to roll back; the common wrapper still reports it. */\n        if (began) {\n          /* v8 ignore next 5 -- ROLLBACK failure requires a SQLite double fault; the original failure remains actionable. */\n          try {\n            db.exec('ROLLBACK')\n          } catch (_rollbackFailed) {\n            // The original SQLite failure remains the actionable cause.\n          }\n        }\n", ''],
       ];
       for (const [before, after] of substitutions) {
         if (!source.includes(before) || source.indexOf(before) !== source.lastIndexOf(before)) throw new Error('Upstream SQLite search platform seam changed; review the durable adaptation');

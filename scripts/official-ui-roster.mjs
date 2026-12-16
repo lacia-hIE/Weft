@@ -47,6 +47,9 @@ export const WEB_UNAVAILABLE_CLIENTS = {
   '@deepseek-ai/dsh-client-ui-settings-account': 'DeepSeek platform account sign-in',
   // Account notices (balance and promotions) come from the signed-in DeepSeek platform account.
   '@deepseek-ai/dsh-client-ui-account-notifications': 'DeepSeek platform account sign-in',
+  // DeepSeek chat import buffers up to 512 MiB in memory, writes many Sessions through Host-wide
+  // persistence, and injects settings-account; each Weft Session lives in its own SessionDO.
+  '@deepseek-ai/dsh-deepseek-chat-import': 'Host-wide multi-Session archive import and DeepSeek account settings',
 };
 
 export function officialUiRoster(upstreamDirectory, {profile = 'all'} = {}) {

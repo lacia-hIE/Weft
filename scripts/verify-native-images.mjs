@@ -82,7 +82,7 @@ try {
   assert.equal(normalized.status, 200, JSON.stringify(normalized.value));
   assert.deepEqual(normalized.value.ref.originalDimensions, {width: 3000, height: 2000});
   assert.ok(normalized.value.ref.width * normalized.value.ref.height <= 2048 * 2048);
-  const target = {width: 32, height: 21, maxBytes: 100000};
+  const target = {width: 32, height: 21, maxImageBytes: 100000, imageTargetBytes: 100000};
   const projected = await call('project', {ref: normalized.value.ref, target});
   assert.equal(projected.status, 200, JSON.stringify(projected.value));
   assert.deepEqual([projected.value.width, projected.value.height], [32, 21]);
@@ -92,13 +92,13 @@ try {
   assert.equal(cached.value.codecCalls, 0);
   assert.deepEqual(cached.value, {...projected.value, codecCalls: 0});
   results.push({case: 'normalizedGeometryAndColdCache', source: normalized.value.ref.originalDimensions, normalized: [normalized.value.ref.width, normalized.value.ref.height], request: [projected.value.width, projected.value.height], coldCodecCalls: cached.value.codecCalls});
-  const constrained = await call('project', {ref: normalized.value.ref, target: {...target, maxBytes: 1}});
+  const constrained = await call('project', {ref: normalized.value.ref, target: {...target, imageTargetBytes: 1}});
   assert.equal(constrained.status, 200, JSON.stringify(constrained.value));
   assert.notEqual(constrained.value.variantId, projected.value.variantId);
   assert.equal(constrained.value.codecCalls, 6, 'all three qualities each invoke the encoder and output inspection');
-  assert.ok(constrained.value.bytes > 1, 'the native byte target is soft, preserving a valid image');
+  assert.ok(constrained.value.bytes > 1, 'the soft imageTargetBytes falls back to the smallest encoded quality while respecting maxImageBytes');
   assert.ok(constrained.value.bytes <= projected.value.bytes);
-  const cachedConstrained = await call('project', {ref: normalized.value.ref, target: {...target, maxBytes: 1}}, {codec: 'off'});
+  const cachedConstrained = await call('project', {ref: normalized.value.ref, target: {...target, imageTargetBytes: 1}}, {codec: 'off'});
   assert.deepEqual(cachedConstrained.value, {...constrained.value, codecCalls: 0});
   results.push({case: 'requestQualityLadder', bytes: constrained.value.bytes, codecCalls: constrained.value.codecCalls, coldCodecCalls: cachedConstrained.value.codecCalls});
   const maxSource = paddedPng(fixture.png, 20_000_000);

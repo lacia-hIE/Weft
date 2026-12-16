@@ -48,10 +48,9 @@ import { z } from 'zod';
 import { Context } from '@deepseek-ai/cordis';
 import { createUserMessage, boundContextSummary } from '@deepseek-ai/dsh-llm';
 import type {} from '@deepseek-ai/dsh-cordis-host-runner';
-import { SessionId, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session';
+import { SessionId, SessionSeq, buildForkSeed, type SessionEvent } from '@deepseek-ai/dsh-session';
 import {readSessionReferenceMetadata} from '../../../packages/native-query/src/reference-metadata.ts';
 import {WorkspaceSubprocess} from '../../../packages/workspace/src/subprocess.ts';
-import { buildForkSeed } from '@deepseek-ai/dsh-session/fork';
 import { runHarnessTurn, initializeHarnessSession, renameHarnessSession, renameLiveHarnessSession, selectHarnessModel } from '../../../packages/harness-runtime/src/runtime.ts';
 import { currentModelSelection, selectLiveHarnessModel } from '../../../packages/harness-runtime/src/model-selection.ts';
 import { NativeSessionHost, NativeHostReplacedError } from './native-session-host.ts';
@@ -921,7 +920,7 @@ export class SessionDO extends DurableObject<Env> {
         return selectHarnessModel(runtime.options, request);
       });
     } catch (error) {
-      if (error instanceof ModelConfigurationError && error.code === 'MODEL_NOT_CONFIGURED') throw new RemoteError('session/provider-credentials-unavailable', error.message, {});
+      if (error instanceof ModelConfigurationError && error.code === 'MODEL_NOT_CONFIGURED') throw new RemoteError('models/provider-credentials-unavailable', error.message, {});
       throw error;
     }
     await this.publishNativeSummary(scope);
@@ -952,7 +951,7 @@ export class SessionDO extends DurableObject<Env> {
       }
       await this.ctx.storage.sync();
     } catch (error) {
-      if (error instanceof ModelConfigurationError && error.code === 'MODEL_NOT_CONFIGURED') throw new RemoteError('session/provider-credentials-unavailable', error.message, {});
+      if (error instanceof ModelConfigurationError && error.code === 'MODEL_NOT_CONFIGURED') throw new RemoteError('models/provider-credentials-unavailable', error.message, {});
       throw error;
     }
   }

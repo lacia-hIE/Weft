@@ -2,7 +2,7 @@ import {SessionId} from '@deepseek-ai/dsh-session';
 import {scheduler} from 'node:timers/promises';
 import {titleProjectionDefinition} from '@deepseek-ai/dsh-session-title';
 import {subagentIdentityProjectionDefinition} from '@weft/upstream/packages/subagent/subagent/src/projection.ts';
-import {applySessionListMetadata} from '@weft/upstream/packages/api/session-controller/src/list.ts';
+import {sessionListMetadataDefinition} from '@weft/upstream/packages/session-query/session-query/src/list-metadata.ts';
 import type {SessionListMetadata} from '@deepseek-ai/dsh-api-session-controller/types';
 import {readSessionMetadata, readSessionEventPage, type SessionReadMetadata} from '../../session-persistence-do/src/index.ts';
 
@@ -45,7 +45,7 @@ export async function readSessionReferenceMetadata(storage: DurableObjectStorage
     for (const event of events) {
       state.title = titleProjectionDefinition.apply(state.title, event);
       state.subagent = subagentIdentityProjectionDefinition.apply(state.subagent, event);
-      state.list = applySessionListMetadata(state.list, event);
+      state.list = sessionListMetadataDefinition.apply(state.list, event);
     }
     offset += events.length;
     // Bound each work slice during the first read of an existing large Session.

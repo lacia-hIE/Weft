@@ -1,6 +1,7 @@
 import {Context} from '@deepseek-ai/cordis';
 import Llm from '@deepseek-ai/dsh-llm';
-import Sessions from '@deepseek-ai/dsh-session';
+import Sessions from '@deepseek-ai/dsh-session-store';
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
 import Tools from '@deepseek-ai/dsh-tools';
@@ -40,6 +41,7 @@ export async function readNativePresets(profiles: AgentRevision[], defaultId: st
   try {
     await ctx.plugin(Llm);
     await ctx.plugin(WorkerdPluginPackages);
+    await ctx.plugin(PersistedSessionData);
     await ctx.plugin(Sessions);
     await ctx.plugin(Projections);
     await ctx.plugin(TokenMeter);
@@ -66,7 +68,8 @@ export async function readNativePresets(profiles: AgentRevision[], defaultId: st
     if (endpoint === 'agentPresets/list') value = await registry.remoteExportList();
     else if (endpoint === 'agentPresets/read') value = await registry.readDocument('agentPreset' in args && typeof args.agentPreset === 'string' ? args.agentPreset : '');
     else {
-      const inventory = await readPluginInventory(ctx);
+      const pluginPackages = ctx.get('pluginPackages') as WorkerdPluginPackages | undefined;
+      const inventory = await readPluginInventory(ctx, (specifier, base) => pluginPackages?.metaOf(specifier, base));
       const presets = inventory.entries.map(entry => {
         const owner = profiles.find(profile => presetEntryId(profile.spec.id) === entry.entryId);
         return {...entry, ...(owner ? {meta: {title: presetTitle(owner.spec.id, owner.spec.name)}} : {})};

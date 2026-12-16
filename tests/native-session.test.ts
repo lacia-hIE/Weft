@@ -236,7 +236,7 @@ test('native prompt admission returns a credential failure before acknowledging 
     await runtime.dispose();
     runtime = createRuntime(directory, {browser: true, bindings: {MODEL_BACKEND: 'deepseek', DEEPSEEK_API_KEY: ''}});
     const result = await api.raw('session/prompt', {request: {sessionId: 'unconfigured', requestId: randomUUID(), mode: 'queue', content: [{type: 'text', text: 'must not be acknowledged'}]}});
-    assert.equal(result.result.error?.code, 'session/provider-credentials-unavailable');
+    assert.equal(result.result.error?.code, 'models/provider-credentials-unavailable');
     const list = await api.call<SessionListValue>('session/list', {_request: {}});
     assert.equal(list.items[0]!.running, false);
     assert.equal(list.items[0]!.blank, true);

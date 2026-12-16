@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dsh: ['0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4']
+        dsh: ['0.3.0-rc.2']
         # Desktop's Host child boots the same release with its own profile; Electron itself is not needed.
         profile: [web, desktop]
     env:
@@ -44,7 +44,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          # DSH 0.2.2 requires Node 24.9 or newer.
+          # DSH 0.3.0 requires Node 24.22.3 or newer (or >=26.13.1).
           node-version: 24
           cache: npm
       - run: npm ci

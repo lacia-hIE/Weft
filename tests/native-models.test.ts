@@ -20,7 +20,7 @@ test('the official model entries serve the provider directory, third-party disco
     assert.deepEqual(directory.find(row => row.provider === 'deepseek-official')?.settingsNs, 'llm-deepseek');
     for (const provider of ['openai', 'anthropic']) assert.equal(directory.find(row => row.provider === provider)?.settingsNs, 'llm-pi-ai', `${provider} is offered by the third-party adapter`);
 
-    const catalog = await api.call<{groups: {id: string; models: {id: string}[]}[]}>('session/modelCatalog', {});
+    const catalog = await api.call<{groups: {id: string; models: {id: string}[]}[]}>('models/catalog', {});
     assert.deepEqual(catalog.groups.map(group => group.id), ['deepseek-official']);
     assert.ok(catalog.groups[0]!.models.length > 0);
     // As in the original Host, only the third-party adapter offers endpoint discovery.
@@ -32,7 +32,7 @@ test('the official model entries serve the provider directory, third-party disco
 
     await api.call('credentials/set', {ref: 'GATEWAY_API_KEY', value: 'gateway-stored-key'});
     await api.call('settings/update', {ns: 'llm-pi-ai', patch: {providers: {gateway: {displayName: 'Gateway', api: 'openai-completions', baseURL: 'https://gateway.test/v1', apiKeyEnv: 'GATEWAY_API_KEY', models: [{id: 'gateway-coder', name: 'Gateway Coder'}]}}}, expectedRevision: 0});
-    const updated = await api.call<{groups: {id: string; models: {id: string}[]}[]}>('session/modelCatalog', {});
+    const updated = await api.call<{groups: {id: string; models: {id: string}[]}[]}>('models/catalog', {});
     assert.deepEqual(updated.groups.find(group => group.id === 'gateway')?.models.map(model => model.id), ['gateway-coder'], 'a saved third-party route joins the catalog');
     const insecure = await api.raw('settings/update', {ns: 'llm-pi-ai', patch: {providers: {plain: {displayName: 'Plain', api: 'openai-completions', baseURL: 'http://gateway.test/v1', models: [{id: 'm', name: 'M'}]}}}});
     assert.equal(insecure.result.ok, false, 'third-party endpoints must use HTTPS');

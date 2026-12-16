@@ -148,11 +148,11 @@ export class CloudflareImageCodec {
       return {...facts, data: encoded};
     } catch (error) {signal?.throwIfAborted(); throw new AttachmentError('Image normalization failed.', 'ATTACHMENT_WRITE_FAILED', {cause: error});}
   }
-  private async ladder(data: Uint8Array, target: ImageRequestTarget, signal?: AbortSignal): Promise<EncodedImage> {
+  private async ladder(data: Uint8Array, dimensions: {width: number; height: number}, targetBytes: number, signal?: AbortSignal): Promise<EncodedImage> {
     let smallest: EncodedImage | undefined;
     for (const quality of IMAGE_ENCODING_QUALITIES) {
-      const output = await this.encode(data, target, quality, signal);
-      if (output.data.byteLength <= target.maxBytes) return output;
+      const output = await this.encode(data, dimensions, quality, signal);
+      if (output.data.byteLength <= targetBytes) return output;
       if (!smallest || output.data.byteLength < smallest.data.byteLength) smallest = output;
     }
     return smallest!;
@@ -167,12 +167,14 @@ export class CloudflareImageCodec {
     if (Math.max(original.width, original.height) > IMAGE_LIMITS.maxImageDimension) throw new AttachmentError('Image exceeds the per-side limit.', 'IMAGE_DIMENSION_TOO_LARGE');
     let target = requestImageDimensions(original.width, original.height, NORMALIZED_IMAGE_PIXELS);
     if (Math.max(target.width, target.height) > IMAGE_LIMITS.maxImageDimension) target = longEdgeDimensions(target.width, target.height, IMAGE_LIMITS.maxImageDimension);
-    const image = await this.ladder(input.data, {...target, maxBytes: NORMALIZED_IMAGE_BYTES});
+    const image = await this.ladder(input.data, target, NORMALIZED_IMAGE_BYTES);
     return {image, original};
   }
   async project(data: Uint8Array, target: ImageRequestTarget, signal?: AbortSignal): Promise<EncodedImage> {
     const source = webpFacts(data);
-    if (![target.width, target.height, target.maxBytes].every(value => Number.isSafeInteger(value) && value > 0)) throw new AttachmentError('Invalid image request target.', 'INVALID_ATTACHMENT_REF');
+    if (![target.width, target.height, target.maxImageBytes, target.imageTargetBytes].every(value => Number.isSafeInteger(value) && value > 0) || target.imageTargetBytes > target.maxImageBytes) {
+      throw new AttachmentError('Invalid image request target.', 'INVALID_ATTACHMENT_REF');
+    }
     const sourceEdge = Math.max(source.width, source.height);
     let edge = Math.min(sourceEdge, source.width >= source.height ? target.width : target.height);
     let dimensions = longEdgeDimensions(source.width, source.height, edge);
@@ -181,7 +183,18 @@ export class CloudflareImageCodec {
       dimensions = longEdgeDimensions(source.width, source.height, edge);
       while ((dimensions.width > target.width || dimensions.height > target.height) && edge > 1) dimensions = longEdgeDimensions(source.width, source.height, --edge);
     }
-    if (edge === sourceEdge && data.byteLength <= target.maxBytes) return {...source, data};
-    return this.ladder(data, {...dimensions, maxBytes: target.maxBytes}, signal);
+    if (edge === sourceEdge && data.byteLength <= target.imageTargetBytes) return {...source, data};
+    for (;;) {
+      signal?.throwIfAborted();
+      const candidate = await this.ladder(data, dimensions, target.imageTargetBytes, signal);
+      if (candidate.data.byteLength <= target.maxImageBytes) return candidate;
+      const longEdge = Math.max(candidate.width, candidate.height);
+      if (longEdge === 1) {
+        throw new AttachmentError(`Image still exceeds the ${target.maxImageBytes}-byte request limit at 1x1 pixels. Increase the image byte limit.`, 'IMAGE_REQUEST_TOO_LARGE');
+      }
+      const divisor = Math.max(1.1, Math.sqrt(candidate.data.byteLength / (0.95 * target.maxImageBytes)));
+      const nextEdge = Math.max(1, Math.min(longEdge - 1, Math.floor(longEdge / divisor)));
+      dimensions = longEdgeDimensions(source.width, source.height, nextEdge);
+    }
   }
 }

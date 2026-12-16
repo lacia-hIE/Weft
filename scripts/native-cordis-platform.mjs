@@ -10,6 +10,7 @@ export const nativeCordisPlatform = {
       for (const [before, after] of [
         ['private readonly registry = new DynamicCordisRegistry()', 'private readonly registry = this.ctx.weftNativePluginRegistry'],
         ['createSandbox(plugin.pluginId, { handle })', 'createSandbox(this.rootCtx, plugin.pluginId, run.pluginRunId, { handle })'],
+        ['for (const provider of hostInspectProviders(ctx)) {', 'for (const provider of [] as ReturnType<typeof hostInspectProviders>) {'],
       ]) {
         if (!source.includes(before)) throw new Error('Upstream Cordis Host platform seam changed; review the adaptation');
         source = source.replace(before, after);

@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
-import { SERVICE_API, EVENT_API, queryServiceApi, queryEventApi } from '@weft/upstream/packages/extensions/tool-cordis/src/api-catalog.ts';
+import { projectToolSchema } from '@deepseek-ai/dsh-tools';
+import { SERVICE_API, EVENT_API, queryServiceApi, queryEventApi } from '@weft/upstream/packages/extensions/cordis-host-runner/src/api-catalog.ts';
 import { z } from 'zod';
 import { nativePluginFsMethods } from './protocol.ts';
 import { nativeHostExample, nativeClientExample } from './guide.ts';
@@ -28,7 +29,7 @@ export function mountNativeInspectProviders(ctx: Context): void {
         manifest: { id: 'Tool', description: 'Tools actually visible to the owning Agent.', methods: [{ name: 'listTools', description: 'Read the current tool schemas.', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, outputSchema: {} }] }, query: async (method, _input, { agent }) => {
             if (method !== 'listTools')
                 throw new Error('Unknown tool inspection method');
-            return z.json().parse({ tools: ctx.tools.schemas(agent) });
+            return z.json().parse({ tools: ctx.tools.getAll(agent).map(tool => projectToolSchema(tool, true)) });
         }
     }), 'weft.native-inspect:Tool');
     ctx.effect(() => ctx.cordisInspect.register({

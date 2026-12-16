@@ -57,7 +57,7 @@ export function nativePresetDefinition(profile: {spec: {id: string; name: string
 }
 
 /** The official dictionaries' names of the built-in presets, for surfaces that show a preset as a plugin row. */
-const OFFICIAL_PRESET_TITLES: Record<string, {en: string; zh: string}> = {standard: {en: 'Standard mode', zh: '标准模式'}, ptc: {en: 'PTC mode', zh: 'PTC 模式'}, minimal: {en: 'Minimal mode', zh: '极简模式'}, cordis: {en: 'Creator mode', zh: '创造模式'}};
+const OFFICIAL_PRESET_TITLES: Record<string, {en: string; zh: string}> = {standard: {en: 'Standard mode', zh: '标准模式'}, chat: {en: 'Chat mode', zh: '聊天模式'}, ptc: {en: 'PTC mode', zh: 'PTC 模式'}, minimal: {en: 'Minimal mode', zh: '极简模式'}, cordis: {en: 'Creator mode', zh: '创造模式'}};
 
 /** A preset's title where it appears as a plugin row: localized for an unrenamed official preset. */
 export function presetTitle(id: string, name: string): string | {en: string; zh: string} {
@@ -66,7 +66,7 @@ export function presetTitle(id: string, name: string): string | {en: string; zh:
 }
 
 /** Official presets the client names from its own dictionaries while their name is unset. */
-const OFFICIAL_PRESET_NAMES: Record<string, readonly string[]> = {standard: ['standard', 'Standard'], ptc: ['ptc'], minimal: ['minimal'], cordis: ['cordis', 'Creator']};
+const OFFICIAL_PRESET_NAMES: Record<string, readonly string[]> = {standard: ['standard', 'Standard'], chat: ['chat', 'Chat'], ptc: ['ptc'], minimal: ['minimal'], cordis: ['cordis', 'Creator']};
 /** Weft's own presets: their shipped names, and the names environments seeded before them. */
 const WEFT_PRESETS: Record<string, {name: string; description: string; seeded: readonly string[]}> = {
   default: {name: 'DeepSeek 助手', description: '使用工作区和已配置的工具完成任务。', seeded: ['DeepSeek Assistant']},

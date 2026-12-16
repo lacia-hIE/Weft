@@ -6,8 +6,8 @@
  */
 import { RpcTarget } from 'cloudflare:workers';
 import type { Context } from '@deepseek-ai/cordis';
-import { PtcRuntime, DUNDER_MEMBER, PORTABLE_RESERVED_WORDS, RESERVED_BINDING_GLOBALS, RESERVED_ERROR_MEMBERS } from '@deepseek-ai/dsh-ptc-runtime';
-import type { PtcBindingNamespace, PtcJsonValue, PtcRunFailure, PtcRunRequest, PtcRunResult, PtcRunSpec } from '@deepseek-ai/dsh-ptc-runtime';
+import { PtcRuntime, RESERVED_BINDING_GLOBALS, RESERVED_BINDING_WORDS, RESERVED_ERROR_MEMBERS } from '@deepseek-ai/dsh-ptc-runtime';
+import type { PtcBindingNamespace, PtcJsonValue, PtcOutput, PtcRunFailure, PtcRunRequest, PtcRunResult, PtcRunSpec } from '@deepseek-ai/dsh-ptc-runtime';
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox';
 import type {} from '@deepseek-ai/dsh-sandbox-policy';
 import { snapshotJsonValue } from '@deepseek-ai/dsh-util-values';
@@ -106,7 +106,7 @@ function validateBindings(request: PtcRunRequest): Map<string, PtcBindingNamespa
   const bindings = new Map<string, PtcBindingNamespace>();
   const globals = new Set<string>();
   const claim = (name: string, what: string) => {
-    if (!IDENTIFIER.test(name) || PORTABLE_RESERVED_WORDS.has(name)) throw new Error(`weft-ptc: ${what} ${JSON.stringify(name)} is not a usable identifier`);
+    if (!IDENTIFIER.test(name) || RESERVED_BINDING_WORDS.has(name)) throw new Error(`weft-ptc: ${what} ${JSON.stringify(name)} is not a usable identifier`);
     if (RESERVED_BINDING_GLOBALS.has(name)) throw new Error(`weft-ptc: reserved binding global ${JSON.stringify(name)}`);
     if (globals.has(name)) throw new Error(`weft-ptc: duplicate injected global ${JSON.stringify(name)}`);
     globals.add(name);
@@ -117,7 +117,7 @@ function validateBindings(request: PtcRunRequest): Map<string, PtcBindingNamespa
     if (!descriptor) continue;
     claim(descriptor.name, 'binding error class');
     const member = descriptor.memberNameProperty;
-    if (member.length === 0 || RESERVED_ERROR_MEMBERS.has(member) || DUNDER_MEMBER.test(member)) throw new Error(`weft-ptc: binding error member property ${JSON.stringify(member)} is not usable`);
+    if (member.length === 0 || RESERVED_ERROR_MEMBERS.has(member) || /^__.+__$/.test(member)) throw new Error(`weft-ptc: binding error member property ${JSON.stringify(member)} is not usable`);
   }
   return bindings;
 }
@@ -147,15 +147,18 @@ function programModules(program: string, bindings: Map<string, PtcBindingNamespa
 
 /** The Session side of one run: binding dispatch and log admission until it settles. */
 class RunHost extends RpcTarget {
-  readonly logs: string[] = [];
+  readonly output: PtcOutput[] = [];
+  outputTruncated = false;
   private bytes = 0;
   closed = false;
-  constructor(private readonly bindings: Map<string, PtcBindingNamespace>, private readonly maxOutputBytes: number, private readonly overflow: () => void) { super(); }
+  constructor(private readonly bindings: Map<string, PtcBindingNamespace>, private readonly maxOutputBytes: number) { super(); }
   log(text: string): void {
     if (this.closed || typeof text !== 'string') return;
-    this.bytes += new TextEncoder().encode(text).byteLength;
-    if (this.bytes > this.maxOutputBytes) { this.overflow(); return; }
-    this.logs.push(text);
+    const line = `${text}\n`;
+    const size = new TextEncoder().encode(line).byteLength;
+    if (this.outputTruncated || this.bytes + size > this.maxOutputBytes) { this.outputTruncated = true; return; }
+    this.bytes += size;
+    this.output.push({type: 'text', text: line});
   }
   async call(global: string, name: string, args: unknown): Promise<{ok: true; value: PtcJsonValue} | {ok: false; message: string}> {
     try {
@@ -217,9 +220,7 @@ export class WorkerPtcRuntime extends PtcRuntime {
     let failure: PtcRunFailure | undefined;
     const settle = Promise.withResolvers<void>();
     const fail = (next: PtcRunFailure) => { failure ??= next; settle.resolve(); };
-    const host = new RunHost(bindings, this.config.maxOutputBytes, () => {
-      fail({kind: 'output-limit', message: `outer output exceeded ${this.config.maxOutputBytes} bytes`});
-    });
+    const host = new RunHost(bindings, this.config.maxOutputBytes);
     const onAbort = () => { fail({kind: 'abort', message: messageOf(spec.signal?.aborted ? spec.signal.reason : controller.signal.reason)}); };
     spec.signal?.addEventListener('abort', onAbort, {once: true});
     controller.signal.addEventListener('abort', onAbort, {once: true});
@@ -263,14 +264,15 @@ export class WorkerPtcRuntime extends PtcRuntime {
   }
 
   private result(host: RunHost, failure: PtcRunFailure | undefined, value: PtcJsonValue | undefined): PtcRunResult {
-    const logs = host.logs;
-    if (failure) return {logs, error: failure};
+    const output = host.output;
+    const truncated = host.outputTruncated ? {outputTruncated: true as const} : {};
+    if (failure) return {output, ...truncated, error: failure};
     if (value !== undefined) {
-      const size = new TextEncoder().encode(JSON.stringify(value)).byteLength + logs.reduce((sum, line) => sum + new TextEncoder().encode(line).byteLength, 0);
-      if (size > this.config.maxOutputBytes) return {logs, error: {kind: 'output-limit', message: `outer output exceeded ${this.config.maxOutputBytes} bytes`}};
-      return {logs, value};
+      const size = new TextEncoder().encode(JSON.stringify(value)).byteLength;
+      if (size > this.config.maxOutputBytes) return {output, ...truncated, error: {kind: 'output-limit', message: `outer output exceeded ${this.config.maxOutputBytes} bytes`}};
+      return {output, ...truncated, value};
     }
-    return {logs};
+    return {output, ...truncated};
   }
 }
 

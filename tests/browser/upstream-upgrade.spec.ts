@@ -85,23 +85,24 @@ test('rc.2 native Web search page selects providers and billing from web/listPro
   };
   await page.goto('/agents/'+id);await page.getByRole('button',{name:'Continue',exact:true}).click({timeout:45_000});
   await open();
-  // rc.2 defaults: the Search API for search and the direct HTTP provider for fetch; both menus come from web/listProviders.
+  // 0.3.0 defaults to Automatic search and Direct fetch; both menus come from web/listProviders.
   await expect(page.getByText("Couldn't load the provider list, so this menu may be incomplete.",{exact:true})).toHaveCount(0);
   // Menu choices and fields are staged together and written by Save.
+  await choose('Web search provider','Automatic','DeepSeek Search API');
   await choose('Web fetch provider','Direct fetch','DeepSeek Fetch API');
   await page.getByRole('textbox',{name:'Results per search',exact:true}).fill('4');
   await page.getByRole('button',{name:'Save',exact:true}).click();
   await expect(page.getByRole('button',{name:'Save',exact:true})).toBeDisabled();
   await expect.poll(async()=>await namespace('web')).toMatchObject({searchProvider:'deepseek-search-api',fetchProvider:'deepseek-fetch-api'});
   await expect.poll(async()=>await namespace('web-deepseek-api')).toMatchObject({count:4});
-  // Legacy Messages search keeps its own key control; the key goes to credentials, never to settings.
-  await choose('Web search provider','DeepSeek Search API','DeepSeek (legacy)');
+  // Server-side Messages search keeps its own key control; the key goes to credentials, never to settings.
+  await choose('Web search provider','DeepSeek Search API','DeepSeek server-side search');
   await page.getByLabel('API key',{exact:true}).fill('ui-rc2-web-key');
   await page.getByRole('button',{name:'Save',exact:true}).click();
   await expect.poll(async()=>await namespace('web')).toMatchObject({searchProvider:'deepseek-official',fetchProvider:'deepseek-fetch-api'});
   expect(JSON.stringify(await rpc('settings/describe',{}))).not.toContain('ui-rc2-web-key');
   expect(JSON.stringify(await rpc('credentials/describe',{refs:['DEEPSEEK_API_KEY']}))).toContain('"configured":true');
   await page.reload();await open();
-  await expect(page.getByRole('button',{name:'Web search provider DeepSeek (legacy)',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Web search provider DeepSeek server-side search',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Web fetch provider DeepSeek Fetch API',exact:true})).toBeVisible();
 });
