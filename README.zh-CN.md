@@ -205,8 +205,8 @@ Cloudflare 提供官方 [Deploy to Cloudflare](https://developers.cloudflare.com
 
 | 插件 | 版本 | 作用 |
 | --- | --- | --- |
-| [`@weft/dsh-im`](plugins/im/README.md) | 0.11.0 | 把飞书、微信、QQ 与邮件会话接入 Session；原生提问发送到来源聊天，可直接回复编号或文字作答 |
-| [`@weft/dsh-superagent`](plugins/superagent/README.md) | 0.4.2 | 把 dsh-superagent 研究原型适配到 Worker Host：监听一个 GitHub 仓库，按策略把授权的请求变成工单，在独立 Session 中执行并回到原对话交付，不要求容器。也可派给已连接的本地 DSH 执行，支持任务会话直达与原版目录选择器 |
+| [`@weft/dsh-im`](plugins/im/README.md) | 0.11.6 | 把飞书、微信、QQ 与邮件会话接入 Session；原生提问发送到来源聊天，可直接回复编号或文字作答 |
+| [`@weft/dsh-superagent`](plugins/superagent/README.md) | 0.4.3 | 把 dsh-superagent 研究原型适配到 Worker Host：监听一个 GitHub 仓库，按策略把授权的请求变成工单，在独立 Session 中执行并回到原对话交付，不要求容器。也可派给已连接的本地 DSH 执行，支持任务会话直达与原版目录选择器 |
 
 本地连接插件 [`@laciaproject/dsh-local-host`](docs/deployment/local-host.md) 在 npm 上独立发布版本（`0.6.0`）。
 

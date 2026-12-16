@@ -10,8 +10,8 @@ Application versions use `vX.Y.Z`; local connector versions are independent. See
 - Adds the official **Chat mode** (`chat`) preset (`standard`, `chat`, `ptc`, `minimal`, `cordis`), adopts automatic Web search routing (DeepSeek server-side Messages search by default on DeepSeek routes, with DeepSeek Search API selectable), upgrades Web to React 19.3.1 + CodeMirror 6, and aligns image byte caps (`maxImageBytes` / `imageTargetBytes`) and structured PTC output with upstream 0.3.0.
 - 新增官方「聊天模式」（`chat`）预设（共 `standard`、`chat`、`ptc`、`minimal`、`cordis` 五个预设），Web 搜索默认改为自动路由（DeepSeek 模型默认走服务端搜索，仍可选择 DeepSeek Search API），前端升级至 React 19.3.1 与 CodeMirror 6，并同步上游 0.3.0 的图片硬上限（`maxImageBytes` / `imageTargetBytes`）与结构化 PTC 输出。
 
-- Local connector `0.6.0` supports DSH `0.3.0-rc.2` (Node `^24.22.3 || >=26.13.1`); `0.5.x` and earlier accept 0.2.2 only. Upgrade the connector before upgrading local DSH.
-- 本地连接插件 `0.6.0` 支持 DSH `0.3.0-rc.2`（Node `^24.22.3 || >=26.13.1`）；`0.5.x` 及更早版本只接受 0.2.2。升级本机 DSH 前先升级连接插件。
+- Local connector `0.6.0` supports DSH `0.3.0-rc.2` (Node `^24.22.3 || >=26.13.1`); `0.5.x` and earlier accept 0.2.2 only. Upgrade the connector before upgrading local DSH. Built-in `@weft/dsh-im` (`0.11.6`) adapts sidebar channel logos to DSH 0.3.0 `MarqueeText`, and `@weft/dsh-superagent` (`0.4.3`) updates its 0.3.0 type imports and local executor docs.
+- 本地连接插件 `0.6.0` 支持 DSH `0.3.0-rc.2`（Node `^24.22.3 || >=26.13.1`）；`0.5.x` 及更早版本只接受 0.2.2。升级本机 DSH 前先升级连接插件。内置 `@weft/dsh-im`（`0.11.6`）适配 DSH 0.3.0 侧栏 `MarqueeText` 渠道图标，`@weft/dsh-superagent`（`0.4.3`）同步 0.3.0 类型导入与本地执行器支持版本说明。
 
 ## [0.2.2-rc.4](https://github.com/lacia-hIE/Weft/releases/tag/v0.2.2-rc.4) — 2026-11-17
 

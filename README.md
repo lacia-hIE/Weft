@@ -151,8 +151,8 @@ The deployment ships these bundles. Install them from **Plugins** and approve ea
 
 | Plugin | Version | What it does |
 | --- | --- | --- |
-| [`@weft/dsh-im`](plugins/im/README.md) | 0.11.0 | Connects Feishu, WeChat, QQ and email conversations to Sessions. Native questions are sent to the originating chat and answered there with numbers or text |
-| [`@weft/dsh-superagent`](plugins/superagent/README.md) | 0.4.2 | Adapts the dsh-superagent research prototype to the Worker Host: watches one GitHub repository, turns authorized requests into tickets under a Policy, works on each in its own Session and answers in the original conversation. It does not require a container. Tasks can also run on a connected local DSH, with task Session navigation and the original directory chooser |
+| [`@weft/dsh-im`](plugins/im/README.md) | 0.11.6 | Connects Feishu, WeChat, QQ and email conversations to Sessions. Native questions are sent to the originating chat and answered there with numbers or text |
+| [`@weft/dsh-superagent`](plugins/superagent/README.md) | 0.4.3 | Adapts the dsh-superagent research prototype to the Worker Host: watches one GitHub repository, turns authorized requests into tickets under a Policy, works on each in its own Session and answers in the original conversation. It does not require a container. Tasks can also run on a connected local DSH, with task Session navigation and the original directory chooser |
 
 The local connector [`@laciaproject/dsh-local-host`](docs/deployment/local-host.md) is versioned separately on npm (`0.6.0`).
 
