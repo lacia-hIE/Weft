@@ -12,6 +12,8 @@ import * as cordis from '@deepseek-ai/cordis';
 import {applyEntryConfig, composeInstalledBundle, entrySchemas, type EntrySchema} from '../../package-install/src/composition.ts';
 import { Context, Inject, type Fiber, type Plugin } from '@deepseek-ai/cordis';
 import Timer from '@deepseek-ai/cordis-plugin-timer';
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted';
+import Projections from '@deepseek-ai/dsh-session-projection';
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
 import Tools, { projectToolSchema } from '@deepseek-ai/dsh-tools';
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-registry-native';
@@ -101,6 +103,8 @@ export class PluginFacet extends DurableObject<KernelEnv, KernelProps> {
             throw new Error('Plugin activation has stopped');
         return this.preparing ??= (async () => {
             const root = this.root = new Context();
+            await root.plugin(PersistedSessionData);
+            await root.plugin(Projections);
             await root.plugin(SystemPrompt);
             await root.plugin(Tools);
             await root.plugin(NativeToolExecutor);
@@ -191,13 +195,13 @@ export class PluginFacet extends DurableObject<KernelEnv, KernelProps> {
                     if (this.durableTimers && (key === 'interval' || key === 'timeout')) return (callback: () => unknown, delay: number) => target.effect(() => this.durableTimers!.register(callback, delay, key === 'interval'));
                     if (key === 'timer' && this.durableTimers && provided.has('timer')) return new Proxy(target.timer, {get: (timer, method) => method === 'interval' || method === 'timeout' ? (callback: () => unknown, delay: number) => target.effect(() => this.durableTimers!.register(callback, delay, method === 'interval')) : Reflect.get(timer, method)});
                     if (key==='webhookRuntime' && provided.has('webhookRuntime')) return this.webhooks?.service;
-                    if (typeof key === 'string' && ['tools', 'timer', 'fs', 'storage', 'storageDomain', 'weftSql', 'sessionController', 'weftSessionEvents', 'weftManagedSessions', 'weftConnections', 'weftIm', 'webhookRuntime', 'credentials', 'webServer'].includes(key) && !provided.has(key))
+                    if (typeof key === 'string' && ['tools', 'timer', 'fs', 'storage', 'storageDomain', 'weftSql', 'sessionController', 'weftSessionEvents', 'weftManagedSessions', 'weftConnections', 'weftIm', 'webhookRuntime', 'credentials', 'webServer', 'sessionData', 'sessionProjections'].includes(key) && !provided.has(key))
                         throw new Error(`Plugin permission denied: ${key}`);
                     if (key === 'get')
                         return (name: string) => provided.has(name) ? name==='webhookRuntime' ? this.webhooks?.service : name === 'timer' && this.durableTimers ? facade(target).timer : target.get(name) : undefined;
                     if (key === 'provide')
                         return (name: string, value: unknown) => {
-                            if (['systemPrompt', 'sessionController', 'weftSessionEvents', 'weftManagedSessions', 'weftConnections', 'weftIm', 'webhookRuntime', 'credentials', 'storage', 'storageDomain', 'weftSql', 'webServer'].includes(name))
+                            if (['systemPrompt', 'sessionData', 'sessionProjections', 'sessionController', 'weftSessionEvents', 'weftManagedSessions', 'weftConnections', 'weftIm', 'webhookRuntime', 'credentials', 'storage', 'storageDomain', 'weftSql', 'webServer'].includes(name))
                                 throw new Error('The Agent systemPrompt service is not bridged');
                             const dispose = target.provide(name, value);
                             provided.add(name);

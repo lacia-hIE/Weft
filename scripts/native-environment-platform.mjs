@@ -10,8 +10,8 @@ export const nativeEnvironmentPlatform = {
       if (!source.includes("from 'node:fs/promises'")) throw new Error('Workspace filesystem seam changed');
       if (path.endsWith('/index.ts')) {
         const reads = [
-          ['    const headers = await this.listStoredHeaders()\n    await this.indexHeaders(headers)\n    const header = this.headers.get(id)', '    const snapshot = await this.ctx.sessionPersistence.stat(id)\n    if (snapshot !== undefined) await this.indexHeader(snapshot.header)\n    const header = this.headers.get(id)'],
-          ['    await this.indexHeaders(await this.listStoredHeaders())\n    return this.headers.has(id)', '    const snapshot = await this.ctx.sessionPersistence.stat(id)\n    if (snapshot !== undefined) await this.indexHeader(snapshot.header)\n    return this.headers.has(id)'],
+          ['    const headers = await this.listStoredHeaders()\n    await this.indexHeaders(headers)\n    const header = this.headers.get(id)', '    const snapshot = await this.ctx.sessionPersistence.stat(id)\n    if (snapshot !== undefined) await this.indexHeaders([snapshot.header])\n    const header = this.headers.get(id)'],
+          ['    await this.indexHeaders(await this.listStoredHeaders())\n    return this.headers.has(id)', '    const snapshot = await this.ctx.sessionPersistence.stat(id)\n    if (snapshot !== undefined) await this.indexHeaders([snapshot.header])\n    return this.headers.has(id)'],
         ];
         for (const [before, after] of reads) {
           if (!source.includes(before) || source.indexOf(before) !== source.lastIndexOf(before)) throw new Error('Workspace header read seam changed');

@@ -186,4 +186,5 @@ writeFileSync(resolve(output, 'package-platform-versions.json'), JSON.stringify(
 // The compiler consumes the exact upstream patch implementation, with no user code execution.
 await bundleSource({stdin: {contents: "export {applyEntryPatches} from '@deepseek-ai/cordis-plugin-include'", resolveDir: root},
   outfile: resolve(root, 'apps/plugin-builder/patch.mjs'), bundle: true, platform: 'node', format: 'esm',
+  banner: {js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);"},
   tsconfig: resolve(output, 'upstream.source.tsconfig.json'), logLevel: 'error'});
