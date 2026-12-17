@@ -179,23 +179,66 @@ export class WorkspaceDO extends DurableObject<Env> {
     await this.files.copies.accept(copyId,seq,page);
   }
 
+  async destroySandbox(input: WorkspaceScope): Promise<void> {
+    const scope = workspaceScopeSchema.parse(input);
+    if (!this.ctx.id.equals(this.env.WORKSPACES.idFromName(workspaceAddress(scope)))) {
+      throw new Error('Workspace scope mismatch');
+    }
+    if (this.lifecycle.mode === 'deleted') return;
+    await this.nativeLifecycle(scope, 'delete', Math.max(this.lifecycle.operation + 1, 1));
+  }
+  async setSandboxExpiry(input: WorkspaceScope, expiresAtMs: number | null): Promise<void> {
+    const scope = workspaceScopeSchema.parse(input);
+    if (!this.ctx.id.equals(this.env.WORKSPACES.idFromName(workspaceAddress(scope)))) {
+      throw new Error('Workspace scope mismatch');
+    }
+    if (expiresAtMs === null) {
+      this.ctx.storage.kv.delete('weft:sandbox-expires-at');
+    } else {
+      if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= 0) throw new Error('Invalid sandbox expiry');
+      this.ctx.storage.kv.put('weft:sandbox-expires-at', expiresAtMs);
+    }
+    await this.recomputeAlarm();
+    await this.ctx.storage.sync();
+  }
+  private sandboxExpiresAt(): number | undefined {
+    const value = this.ctx.storage.kv.get<number>('weft:sandbox-expires-at');
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+  }
   async javascript(input: WorkspaceScope, owner: string, request: unknown): Promise<Response> {
     const scope = workspaceScopeSchema.parse(input);
     if (!this.ctx.id.equals(this.env.WORKSPACES.idFromName(workspaceAddress(scope)))) throw new Error('Workspace scope mismatch');
     if (!/^[a-zA-Z0-9_-]{1,80}$/.test(owner)) throw new Error('Invalid Session owner');
     const status = await this.javascriptTasks.call(owner, request);
-    await this.scheduleJavaScriptAlarm();
+    await this.recomputeAlarm();
     return Response.json(status);
   }
   override async alarm(): Promise<void> {
     if(this.lifecycle.mode!=='active')return;
+    const expiresAt = this.sandboxExpiresAt();
+    if (expiresAt !== undefined && Date.now() >= expiresAt && this.observationOwner) {
+      const owner = this.observationOwner;
+      await this.nativeLifecycle(owner, 'delete', Math.max(this.lifecycle.operation + 1, 1));
+      if (this.env.ENVIRONMENTS) {
+        const envScope = { tenantId: owner.tenantId, environmentId: owner.environmentId ?? 'default' };
+        await this.env.ENVIRONMENTS
+          .getByName(JSON.stringify([DATA_LAYOUT_VERSION, 'environment', envScope.tenantId, envScope.environmentId]))
+          .sandboxMarkDeleted(envScope, owner.workspaceId)
+          .catch(() => {});
+      }
+      return;
+    }
     return this.lifecycle.run(async()=>{
-    await this.javascriptTasks.recover();
-    await this.scheduleJavaScriptAlarm();
+      await this.javascriptTasks.recover();
+      await this.recomputeAlarm();
     });
   }
-  private async scheduleJavaScriptAlarm(): Promise<void> {
-    const next = this.javascriptTasks.nextAlarm();
+  private async recomputeAlarm(): Promise<void> {
+    const jsNext = this.javascriptTasks.nextAlarm();
+    const expiry = this.sandboxExpiresAt();
+    const next = jsNext !== undefined && expiry !== undefined
+      ? Math.min(jsNext, expiry)
+      : jsNext ?? expiry;
     if (next === undefined) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(next);
   }
@@ -213,7 +256,7 @@ export class WorkspaceDO extends DurableObject<Env> {
     const scope = workspaceScopeSchema.parse(input);
     if (!this.ctx.id.equals(this.env.WORKSPACES.idFromName(workspaceAddress(scope)))) throw new Error('Workspace scope mismatch');
     await this.javascriptTasks.revokeWrites(owner);
-    await this.scheduleJavaScriptAlarm();
+    await this.recomputeAlarm();
   }
 
   /** computerd's session upgrade from this workspace's container. */

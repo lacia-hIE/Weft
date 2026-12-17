@@ -37,7 +37,7 @@ npx cf r2 buckets create --name weft-plugin-artifacts
 
 记录数据库 UUID；按所选资源名修改私有配置。R2 bucket 用于插件不可变产物，保持私有，不开启公开访问。
 
-更新已有部署时应用所有尚未执行的迁移，不能只执行历史文档中的某几个文件。会话与文件卷存于各自 Durable Object 的 SQLite，环境设置、预设版本、工作区登记与模型凭据存于对应 EnvironmentDO。D1 当前只保存平台环境目录与租户归属。`harness-v2` 是一次明确的数据重置，不导入旧对象或浏览器缓存；旧 D1 环境内部表由 `0007` 删除。升级已有部署应先发布 v2 Worker，再执行这项清理，避免旧 Worker 访问已删除的表；这次更新无需兼容旧数据。更换对象地址不会物理删除旧 DO，旧资源清理与恢复边界见[环境数据归属](architecture/environment-storage.md)。
+更新已有部署时应用所有尚未执行的迁移，不能只执行历史文档中的某几个文件（包含用于程序化 Runtime API 鉴权的 `0008_api_keys.sql`）。会话与文件卷存于各自 Durable Object 的 SQLite，环境设置、预设版本、工作区/Sandbox 登记、Run 索引与模型凭据存于对应 EnvironmentDO。D1 当前只保存平台环境目录、租户归属与程序化 API Key 哈希索引。`harness-v2` 是一次明确的数据重置，不导入旧对象或浏览器缓存；旧 D1 环境内部表由 `0007` 删除。升级已有部署应先发布 v2 Worker，再执行这项清理，避免旧 Worker 访问已删除的表；这次更新无需兼容旧数据。更换对象地址不会物理删除旧 DO，旧资源清理与恢复边界见[环境数据归属](architecture/environment-storage.md)。
 
 ## 3. 私有部署配置
 
@@ -183,6 +183,37 @@ npm run deploy:wrangler
 ```
 
 `deploy:wrangler` 会基于预构建产物生成标准 Wrangler 4.x 配置并依次部署资产 Worker 与主 Worker，无需依赖 `cf` beta 专属接口。
+
+## 8. 开放程序化 Runtime API（`/api/v1/*`）
+
+Weft 在 `/api/v1/*` 下提供独立的 **Sandbox API** 与 **Headless Agent Run API**（配套零依赖 TypeScript SDK `packages/sdk` / `@weft/sdk`），架构与接口契约见 [Runtime Platform Phase 1 RFC](architecture/runtime-platform-phase1.md)。
+
+1. **应用数据库迁移**
+
+   确保已应用 `migrations/0008_api_keys.sql`（创建平台级 `api_keys` 哈希索引表；未认证请求在唤醒任何 DO 前就会被拒绝）。
+
+2. **配置 Access Bypass（仅放行 `/api/v1/*`）**
+
+   - **Cloudflare Zero Trust**：为 `https://<your-domain>/api/v1/*` 创建独立的 Access 应用并配置 **Bypass** 策略（与 `/v1/plugin-hooks/*`、`/v1/local-hosts/*` 类似）；主域名 `/`、`/agents/*` 与 `/v1/*` 继续保留原有的用户登录策略。
+   - **自托管平台（如 Selvedge / Nginx / Ingress）**：放行 `/api/v1/*` 跳过浏览器登录重定向，保留 `Authorization`、`X-Weft-End-User`、`Last-Event-ID` 请求头；为流式接口关闭响应缓冲（例如 `proxy_buffering off`），并允许 `/api/v1/sandboxes/*/pty` 进行 WebSocket Upgrade。
+
+3. **在控制台创建并管理 API Key**
+
+   登录 Weft 首页，在目标云端环境卡片点击 **API Keys**（或「更多操作 → 管理 API Keys」），按最小权限勾选所需 Scope（如 `sandboxes:*`、`sessions:*`、`agents:*`、`tokens:mint`）并设置有效期。明文密钥（`weft_sk_...`）仅在创建时展示一次，数据库只保留 SHA-256 哈希；撤销后立即生效，环境暂停或删除也会同步阻断／撤销该环境的全部 API Key。
+
+4. **安全边界与前端直连**
+
+   - `/api/v1/*` **绝不读取或接受浏览器 Cookie 或 Cloudflare Access 断言**；`weft_sk_*` / `weft_cap_*` 也不会授予 `/v1/*` 人类控制台身份。
+   - 切勿把长效 `weft_sk_*` 下发到浏览器前端；需要前端直连单个 Sandbox 或 Session 时，由业务后端调用 `POST /api/v1/tokens` 签发最长 1 小时的单资源 `weft_cap_*` Capability Token（父 Key 撤销时连带立即失效）。
+
+5. **验证程序化接口**
+
+```bash
+curl -sS https://<your-domain>/api/v1/whoami \
+  -H "Authorization: Bearer weft_sk_..."
+```
+
+未携带 Bearer Token 访问 `/api/v1/whoami` 应返回 `401 AUTH_MISSING`；携带有效密钥时返回绑定的 `tenantId`、`environmentId` 与 `scopes`。
 
 ## 验收与排查
 

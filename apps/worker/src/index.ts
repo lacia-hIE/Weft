@@ -10,6 +10,16 @@ import { HttpError, readJson, applyPublicOrigin, assertSameOrigin } from './http
 import { handleWorkspaceRequest } from './workspace-http.ts';
 import { resolveEnvironmentRequest } from "./environment-http.ts";
 import { handleControlRequest } from './control-http.ts';
+import { handleApiKeysConsoleRequest } from './api-keys-http.ts';
+import { handlePublicApiRequest } from './api-v1.ts';
+import {
+  DurableCallbackOutbox,
+  summarizeTurnEvents,
+  translateAssistantFrame,
+  translateSessionEvent,
+  type RuntimeEvent,
+  type RuntimeRunRecord,
+} from '../../../packages/runtime-protocol/src/index.ts';
 import { handleNativeRequest } from './native-http.ts';
 import { TenantDO, EnvironmentDO, controlFor, controlScope,tenantAddress } from '../../../packages/control-plane/src/object.ts';
 import { ConnectionGateway, type GatewayScope } from '../../../packages/connection-gateway/src/index.ts';
@@ -91,6 +101,7 @@ export interface Env extends ModelEnvironment {
   WEFT_GATEWAY_SHARD_CAPACITY?: string;
   /** Platform catalogue (D1): environments and their tenant ownership. */
   CONFIG_DB: D1Database;
+  PLUGIN_ARTIFACTS?: R2Bucket;
   ACCESS_AUD?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_ISSUER?: string;
@@ -523,6 +534,7 @@ export class SessionDO extends DurableObject<Env> {
     workspaceId: string | undefined,
     agentBinding?: AgentBinding,
     hooks: Pick<RuntimeOptions, 'onEvent' | 'onFrame'> = {},
+    allowWorkspaceOverride = false,
   ): Promise<TurnResult> {
     const scope = this.assertScope(input);
     if (this.requests.has(requestId)) return { ok: false, requestId, error: { code: 'REQUEST_ACTIVE', message: 'Request is already active', status: 409 } };
@@ -551,8 +563,12 @@ export class SessionDO extends DurableObject<Env> {
           if (stored && workspaceId !== undefined && workspaceId !== stored.workspace_id) {
             return { ok: false, requestId, error: { code: 'WORKSPACE_MISMATCH', message: 'Session is already bound to another workspace', status: 409 } };
           }
-          const attachedWorkspace = stored ? stored.workspace_id : profile?.spec.workspaceId ?? workspaceId ?? null;
-          if (profile && workspaceId !== undefined && workspaceId !== attachedWorkspace) return { ok: false, requestId, error: { code: 'WORKSPACE_MISMATCH', message: 'Workspace conflicts with the published agent', status: 409 } };
+          const attachedWorkspace = stored
+            ? stored.workspace_id
+            : allowWorkspaceOverride
+              ? workspaceId ?? profile?.spec.workspaceId ?? null
+              : profile?.spec.workspaceId ?? workspaceId ?? null;
+          if (!allowWorkspaceOverride && profile && workspaceId !== undefined && workspaceId !== attachedWorkspace) return { ok: false, requestId, error: { code: 'WORKSPACE_MISMATCH', message: 'Workspace conflicts with the published agent', status: 409 } };
           this.replay.begin(); began = true;
           const runtime = await sessionRuntime(this.observedEnvironment(scope), this.ctx.storage, scope, profile, attachedWorkspace, persona, false, undefined, {...hooks, onEvent: (event, session) => {
             hooks.onEvent?.(event, session);
@@ -991,17 +1007,153 @@ export class SessionDO extends DurableObject<Env> {
     this.assertScope(input);
     await this.installedPackages?.stop(z.string().max(214).parse(name));
   }
+  private async finalizeRuntimeRun(
+    scope: SessionScope,
+    runId: string,
+    result: TurnResult,
+    callbackUrl?: string,
+  ): Promise<{ terminalEvent: RuntimeEvent; updated?: RuntimeRunRecord }> {
+    const owner = controlScope(scope.tenantId, scope.environmentId);
+    const environment = controlFor(this.env, owner);
+    const completedAt = new Date().toISOString();
+    let patch: Partial<Pick<RuntimeRunRecord, 'status' | 'model' | 'usage' | 'outputText' | 'error' | 'completedAt'>>;
+    let terminalEvent: RuntimeEvent;
+
+    if (result.ok) {
+      const summary = summarizeTurnEvents(result.events);
+      const cancelled = summary.stopReason === 'cancelled';
+      patch = {
+        status: cancelled ? 'cancelled' : 'completed',
+        model: result.model,
+        ...(summary.usage ? { usage: summary.usage } : {}),
+        ...(summary.outputText !== undefined ? { outputText: summary.outputText } : {}),
+        completedAt,
+      };
+      terminalEvent = cancelled
+        ? { type: 'run.cancelled', runId }
+        : {
+            type: 'run.completed',
+            runId,
+            model: result.model,
+            ...(summary.usage ? { usage: summary.usage } : {}),
+            ...(summary.outputText !== undefined ? { outputText: summary.outputText } : {}),
+            stopReason: summary.stopReason,
+          };
+    } else if (result.error.code === 'TURN_CANCELLED') {
+      patch = { status: 'cancelled', completedAt };
+      terminalEvent = { type: 'run.cancelled', runId };
+    } else {
+      patch = {
+        status: 'failed',
+        error: { code: result.error.code, message: result.error.message },
+        completedAt,
+      };
+      terminalEvent = {
+        type: 'run.failed',
+        runId,
+        code: result.error.code,
+        message: result.error.message,
+        retryable: result.error.status >= 500 || result.error.status === 429,
+      };
+    }
+
+    const updated = await environment.runtimeRunUpdate(owner, runId, patch).catch(() => undefined);
+    await environment.runtimeSessionTouch(owner, scope.sessionId, { updatedAt: completedAt }).catch(() => {});
+
+    if (callbackUrl) {
+      try {
+        const signingSecret = await environment.capabilitySigningKey(owner);
+        const outbox = new DurableCallbackOutbox(this.ctx.storage);
+        outbox.enqueue({
+          id: `cb_${runId}`,
+          url: callbackUrl,
+          signingSecret,
+          payload: {
+            event: terminalEvent.type,
+            runId,
+            sessionId: scope.sessionId,
+            environmentId: scope.environmentId ?? 'default',
+            timestamp: completedAt,
+            data: terminalEvent,
+          },
+        });
+        await this.ctx.storage.sync();
+        const nextDue = await outbox.drainDue();
+        if (nextDue !== undefined) {
+          const currentAlarm = await this.ctx.storage.getAlarm();
+          if (currentAlarm === null || nextDue < currentAlarm) {
+            await this.ctx.storage.setAlarm(nextDue);
+          }
+        }
+      } catch (error) {
+        console.warn('weft.runtime.callback.enqueue.failed', error);
+      }
+    }
+
+    return { terminalEvent, ...(updated ? { updated } : {}) };
+  }
+
+  /** Start a headless Runtime API run asynchronously in this SessionDO. */
+  async runtimeStartRunAsync(input: {
+    scope: SessionScope;
+    runId: string;
+    text: string;
+    persona: string;
+    workspaceId?: string;
+    agent?: AgentBinding;
+    callbackUrl?: string;
+  }): Promise<void> {
+    const scope = this.assertScope(input.scope);
+    const operation = this.execute(
+      scope,
+      input.text,
+      input.persona,
+      input.runId,
+      input.workspaceId,
+      input.agent,
+      {},
+      true,
+    ).then(result => this.finalizeRuntimeRun(scope, input.runId, result, input.callbackUrl));
+    this.ctx.waitUntil(operation);
+  }
+
+  /** Read persisted SessionEvents translated to stable RuntimeEvent v1 entries. */
+  async runtimeEvents(input: SessionScope, afterSeq = -1, limit = 200): Promise<Response> {
+    const events = await this.events(input);
+    if (!events) return Response.json({ events: [], lastSeq: -1 });
+    const translated: RuntimeEvent[] = [];
+    let lastSeq = afterSeq;
+    for (const event of events) {
+      if (event.seq <= afterSeq) continue;
+      lastSeq = Math.max(lastSeq, event.seq);
+      for (const item of translateSessionEvent(event)) {
+        translated.push(item);
+        if (translated.length >= limit) return Response.json({ events: translated, lastSeq });
+      }
+    }
+    return Response.json({ events: translated, lastSeq });
+  }
+
   /** Schedule reminders wake the native root; the original runtime delivers what is due. */
   override async alarm(): Promise<void> {
     if(this.lifecycle.mode!=='active')return;
     return this.lifecycle.run(async()=>{
-    const row = this.ctx.storage.sql.exec<{name: string}>("SELECT name FROM sqlite_master WHERE type='table' AND name='weft_alarm_scope'").toArray().length
-      ? this.ctx.storage.sql.exec<{scope: string}>('SELECT scope FROM weft_alarm_scope WHERE id=1').toArray()[0] : undefined;
-    if (!row) return;
-    await this.lifecycleAdmit(JSON.parse(row.scope));
-    const scope = this.assertScope(JSON.parse(row.scope) as SessionScope);
-    const host = await this.getNativeHost(scope);
-    await drainDueReminders(host.ctx);
+      const outbox = new DurableCallbackOutbox(this.ctx.storage);
+      const nextOutbox = await outbox.drainDue();
+      const row = this.ctx.storage.sql.exec<{name: string}>("SELECT name FROM sqlite_master WHERE type='table' AND name='weft_alarm_scope'").toArray().length
+        ? this.ctx.storage.sql.exec<{scope: string}>('SELECT scope FROM weft_alarm_scope WHERE id=1').toArray()[0] : undefined;
+      if (row) {
+        await this.lifecycleAdmit(JSON.parse(row.scope));
+        const scope = this.assertScope(JSON.parse(row.scope) as SessionScope);
+        const host = await this.getNativeHost(scope);
+        await drainDueReminders(host.ctx);
+      }
+      if (nextOutbox !== undefined) {
+        const currentAlarm = await this.ctx.storage.getAlarm();
+        if (currentAlarm === null || nextOutbox < currentAlarm) {
+          await this.ctx.storage.setAlarm(nextOutbox);
+        }
+      }
     });
   }
 
@@ -1236,6 +1388,86 @@ export class SessionDO extends DurableObject<Env> {
       const scope = this.assertScope(scopeSchema.parse(JSON.parse(request.headers.get('x-weft-session-scope') ?? 'null')));
       return this.resumeTurns(scope, Number(request.headers.get('last-event-id') ?? '-1'));
     }
+    if (pathname === '/runtime-run' && request.method === 'POST') {
+      const payload = z.object({
+        scope: scopeSchema,
+        runId: id,
+        text: z.string().min(1).max(32_768),
+        persona: z.string().max(4000),
+        workspaceId: workspaceIdSchema.optional(),
+        agent: agentBindingSchema.optional(),
+        callbackUrl: z.string().url().max(2048).optional(),
+      }).strict().parse(await request.json());
+      const scope = this.assertScope(payload.scope);
+      let cancelled = false;
+      let heartbeat: ReturnType<typeof setInterval> | undefined;
+      const encoder = new TextEncoder();
+      const body = new ReadableStream<Uint8Array>({
+        start: controller => {
+          const publish = (event: RuntimeEvent) => {
+            if (cancelled) return;
+            if ((controller.desiredSize ?? 0) < -1_048_576) {
+              cancelled = true;
+              void this.cancel(scope, payload.runId);
+              controller.error(new Error('Stream consumer is too slow'));
+              return;
+            }
+            const idLine = event.seq === undefined ? '' : `id: ${event.seq}\n`;
+            controller.enqueue(encoder.encode(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n${idLine}\n`));
+          };
+          publish({
+            type: 'run.started',
+            runId: payload.runId,
+            sessionId: scope.sessionId,
+            timestamp: new Date().toISOString(),
+          });
+          heartbeat = setInterval(() => {
+            if (!cancelled) controller.enqueue(encoder.encode(`: ping ${payload.runId}\n\n`));
+          }, 5000);
+          const operation = this.execute(
+            scope,
+            payload.text,
+            payload.persona,
+            payload.runId,
+            payload.workspaceId,
+            payload.agent,
+            {
+              onEvent: (event, session) => {
+                if (session.id !== scope.sessionId) return;
+                for (const item of translateSessionEvent(event, payload.runId)) {
+                  publish(item);
+                }
+              },
+              onFrame: frame => {
+                const delta = translateAssistantFrame(frame, payload.runId);
+                if (delta) publish(delta);
+              },
+            },
+            true,
+          ).then(async result => {
+            const { terminalEvent } = await this.finalizeRuntimeRun(scope, payload.runId, result, payload.callbackUrl);
+            publish(terminalEvent);
+          }).finally(() => {
+            clearInterval(heartbeat);
+            if (!cancelled) controller.close();
+          });
+          this.ctx.waitUntil(operation);
+        },
+        cancel: () => {
+          cancelled = true;
+          clearInterval(heartbeat);
+          void this.cancel(scope, payload.runId);
+        },
+      }, { highWaterMark: 65_536, size: chunk => chunk.byteLength });
+      return new Response(body, {
+        headers: {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'x-weft-run-id': payload.runId,
+        },
+      });
+    }
     const raw: unknown = request.headers.get('upgrade')?.toLowerCase() === 'websocket'
       ? JSON.parse(new URL(request.url).searchParams.get('subscription') ?? 'null') : await request.json();
     if (typeof raw === 'object' && raw !== null && 'operation' in raw && raw.operation === 'native-subagent') {
@@ -1428,6 +1660,9 @@ export default {
         if(!registered)return new Response('Unauthorized',{status:401});
         return env.TENANTS.getByName(tenantAddress(device[1]!)).fetch(request);
       }
+      if (pathname === '/api/v1' || pathname.startsWith('/api/v1/')) {
+        return handlePublicApiRequest(request, env, ctx);
+      }
       const accessDenied = (code: string) => {
         console.warn('weft.access.denied', {path: pathname, code});
         return Response.json({error: 'Cloudflare Access user login required', code}, {status: 401, headers: {'cache-control': 'private, no-store'}});
@@ -1482,6 +1717,8 @@ export default {
       if (workspaceResponse) return workspaceResponse;
       const controlResponse = await handleControlRequest(request, env, principal, environment.environmentId);
       if (controlResponse) return controlResponse;
+      const apiKeysResponse = await handleApiKeysConsoleRequest(request, env, principal, environment.environmentId);
+      if (apiKeysResponse) return apiKeysResponse;
       const match = /^\/v1\/tenants\/([^/]+)\/sessions\/([^/]+)\/(messages|events|cancel)$/.exec(pathname);
       if (!match) throw new HttpError(404, 'Not found');
       const parsed = scopeSchema.safeParse({ tenantId: match[1], sessionId: match[2], ...(environment.environmentId ? { environmentId: environment.environmentId } : {}) });

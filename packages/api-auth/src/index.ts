@@ -1,0 +1,60 @@
+export {
+  API_SCOPES,
+  NON_DELEGABLE_CAPABILITY_SCOPES,
+  MAX_API_KEYS_PER_ENVIRONMENT,
+  MAX_API_KEY_TTL_SECONDS,
+  MIN_API_KEY_TTL_SECONDS,
+  DEFAULT_CAPABILITY_TTL_SECONDS,
+  MAX_CAPABILITY_TTL_SECONDS,
+  MIN_CAPABILITY_TTL_SECONDS,
+  apiScopeSchema,
+  apiKeyIdSchema,
+  endUserIdSchema,
+  resourceIdSchema,
+  resourceGrantSchema,
+  createApiKeySchema,
+  mintCapabilityTokenSchema,
+  capabilityPayloadSchema,
+  ApiAuthError,
+  uniqueScopes,
+  type ApiScope,
+  type ResourceGrant,
+  type CreateApiKeyInput,
+  type MintCapabilityTokenInput,
+  type CapabilityTokenPayload,
+  type ApiKeyRecord,
+  type ApiAuthContext,
+  type ApiAuthErrorCode,
+} from './contracts.ts';
+
+export {
+  sha256Hex,
+  timingSafeEqualStrings,
+  generateSigningSecret,
+  generateApiKey,
+  parseApiKeyToken,
+  signCapabilityToken,
+  decodeCapabilityTokenUnverified,
+  verifyCapabilityToken,
+} from './crypto.ts';
+
+export {
+  ApiKeyLimitError,
+  createApiKey,
+  listApiKeys,
+  getApiKeyRow,
+  revokeApiKey,
+  revokeEnvironmentApiKeys,
+  shouldTouchLastUsed,
+  touchApiKeyLastUsed,
+  type StoredApiKeyRow,
+} from './store.ts';
+
+export {
+  authenticateApiRequest,
+  hasScope,
+  requireScope,
+  requireResource,
+  requireEndUserMatch,
+  type ApiAuthDependencies,
+} from './auth.ts';

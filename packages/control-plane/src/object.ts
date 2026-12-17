@@ -3,6 +3,17 @@ import type {ScheduleEditRequest} from '@deepseek-ai/dsh-schedule';
 import type {ScheduleTransfer} from '../../native-schedule/src/transfer.ts';
 import {initialSessionPermissionSchema} from '../../native-plugins/src/session-contracts.ts';
 import { DurableObject } from "cloudflare:workers";
+import { generateSigningSecret, revokeEnvironmentApiKeys } from '../../api-auth/src/index.ts';
+import {
+  MAX_SANDBOXES_PER_ENVIRONMENT,
+  sandboxIdSchema,
+  type SandboxRecord,
+  type SandboxSnapshotRecord,
+} from '../../sandbox/src/index.ts';
+import type {
+  RuntimeRunRecord,
+  RuntimeSessionRecord,
+} from '../../runtime-protocol/src/index.ts';
 import {LocalHostRelay,LOCAL_PROTOCOL,newKey,hashKey} from '../../local-host/src/relay.ts';
 import {
   environmentCreateSchema,
@@ -1741,6 +1752,339 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
       },
     });
   }
+  async capabilitySigningKey(tenantId: ControlScope): Promise<string> {
+    this.scope(tenantId);
+    const existing = this.ctx.storage.kv.get<string>('weft:capability-signing-key');
+    if (typeof existing === 'string' && existing.length >= 64) return existing;
+    const secret = generateSigningSecret();
+    this.ctx.storage.kv.put('weft:capability-signing-key', secret);
+    await this.ctx.storage.sync();
+    return secret;
+  }
+  private ensureSandboxTables(): void {
+    this.ctx.storage.sql.exec(
+      'CREATE TABLE IF NOT EXISTS weft_sandboxes (id TEXT PRIMARY KEY, end_user_id TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT, document TEXT NOT NULL) STRICT',
+    );
+    this.ctx.storage.sql.exec(
+      'CREATE TABLE IF NOT EXISTS weft_sandbox_snapshots (id TEXT PRIMARY KEY, source_sandbox_id TEXT NOT NULL, end_user_id TEXT, created_at TEXT NOT NULL, document TEXT NOT NULL) STRICT',
+    );
+  }
+  async sandboxCreate(tenantId: ControlScope, record: SandboxRecord): Promise<{ ok: true; sandbox: SandboxRecord } | { ok: false; status: 409; code: string; error: string }> {
+    this.scope(tenantId);
+    sandboxIdSchema.parse(record.id);
+    this.ensureSandboxTables();
+    const nowIso = new Date().toISOString();
+    const existing = this.ctx.storage.sql
+      .exec<{ status: string; expires_at: string | null }>('SELECT status, expires_at FROM weft_sandboxes WHERE id=?', record.id)
+      .toArray()[0];
+    if (existing && existing.status !== 'deleted' && (!existing.expires_at || existing.expires_at > nowIso)) {
+      return { ok: false, status: 409, code: 'SANDBOX_EXISTS', error: `Sandbox ${record.id} already exists` };
+    }
+    const activeCount = this.ctx.storage.sql
+      .exec<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM weft_sandboxes WHERE status='ready' AND (expires_at IS NULL OR expires_at > ?)",
+        nowIso,
+      )
+      .one().count;
+    if (activeCount >= MAX_SANDBOXES_PER_ENVIRONMENT) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'SANDBOX_LIMIT_REACHED',
+        error: `Sandbox limit (${MAX_SANDBOXES_PER_ENVIRONMENT}) reached for this environment`,
+      };
+    }
+    this.ctx.storage.sql.exec(
+      'INSERT INTO weft_sandboxes VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET end_user_id=excluded.end_user_id, status=excluded.status, created_at=excluded.created_at, expires_at=excluded.expires_at, document=excluded.document',
+      record.id,
+      record.endUserId ?? null,
+      record.status,
+      record.createdAt,
+      record.expiresAt ?? null,
+      JSON.stringify(record),
+    );
+    await this.ctx.storage.sync();
+    return { ok: true, sandbox: record };
+  }
+  async sandboxGet(tenantId: ControlScope, sandboxId: string): Promise<SandboxRecord | undefined> {
+    this.scope(tenantId);
+    sandboxIdSchema.parse(sandboxId);
+    this.ensureSandboxTables();
+    const row = this.ctx.storage.sql
+      .exec<{ document: string; status: string; expires_at: string | null }>(
+        'SELECT document, status, expires_at FROM weft_sandboxes WHERE id=?',
+        sandboxId,
+      )
+      .toArray()[0];
+    if (!row || row.status === 'deleted') return undefined;
+    const record = JSON.parse(row.document) as SandboxRecord;
+    if (record.expiresAt && Date.parse(record.expiresAt) <= Date.now()) {
+      return undefined;
+    }
+    return record;
+  }
+  async sandboxList(tenantId: ControlScope, endUserId?: string): Promise<SandboxRecord[]> {
+    this.scope(tenantId);
+    this.ensureSandboxTables();
+    const nowIso = new Date().toISOString();
+    const rows = endUserId
+      ? this.ctx.storage.sql
+          .exec<{ document: string }>(
+            "SELECT document FROM weft_sandboxes WHERE status='ready' AND end_user_id=? AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC",
+            endUserId,
+            nowIso,
+          )
+          .toArray()
+      : this.ctx.storage.sql
+          .exec<{ document: string }>(
+            "SELECT document FROM weft_sandboxes WHERE status='ready' AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC",
+            nowIso,
+          )
+          .toArray();
+    return rows.map(row => JSON.parse(row.document) as SandboxRecord);
+  }
+  async sandboxMarkDeleted(tenantId: ControlScope, sandboxId: string): Promise<void> {
+    this.scope(tenantId);
+    sandboxIdSchema.parse(sandboxId);
+    this.ensureSandboxTables();
+    const row = this.ctx.storage.sql
+      .exec<{ document: string }>('SELECT document FROM weft_sandboxes WHERE id=?', sandboxId)
+      .toArray()[0];
+    if (!row) return;
+    const record = { ...(JSON.parse(row.document) as SandboxRecord), status: 'deleted' as const };
+    this.ctx.storage.sql.exec(
+      "UPDATE weft_sandboxes SET status='deleted', document=? WHERE id=?",
+      JSON.stringify(record),
+      sandboxId,
+    );
+    await this.ctx.storage.sync();
+  }
+  async sandboxSnapshotPut(tenantId: ControlScope, record: SandboxSnapshotRecord): Promise<void> {
+    this.scope(tenantId);
+    id.parse(record.id);
+    this.ensureSandboxTables();
+    this.ctx.storage.sql.exec(
+      'INSERT INTO weft_sandbox_snapshots VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET source_sandbox_id=excluded.source_sandbox_id, end_user_id=excluded.end_user_id, created_at=excluded.created_at, document=excluded.document',
+      record.id,
+      record.sourceSandboxId,
+      record.endUserId ?? null,
+      record.createdAt,
+      JSON.stringify(record),
+    );
+    await this.ctx.storage.sync();
+  }
+  async sandboxSnapshotGet(tenantId: ControlScope, snapshotId: string): Promise<SandboxSnapshotRecord | undefined> {
+    this.scope(tenantId);
+    id.parse(snapshotId);
+    this.ensureSandboxTables();
+    const row = this.ctx.storage.sql
+      .exec<{ document: string }>('SELECT document FROM weft_sandbox_snapshots WHERE id=?', snapshotId)
+      .toArray()[0];
+    return row ? (JSON.parse(row.document) as SandboxSnapshotRecord) : undefined;
+  }
+  async sandboxSnapshotList(tenantId: ControlScope, endUserId?: string): Promise<SandboxSnapshotRecord[]> {
+    this.scope(tenantId);
+    this.ensureSandboxTables();
+    const rows = endUserId
+      ? this.ctx.storage.sql
+          .exec<{ document: string }>(
+            'SELECT document FROM weft_sandbox_snapshots WHERE end_user_id=? ORDER BY created_at DESC',
+            endUserId,
+          )
+          .toArray()
+      : this.ctx.storage.sql
+          .exec<{ document: string }>('SELECT document FROM weft_sandbox_snapshots ORDER BY created_at DESC')
+          .toArray();
+    return rows.map(row => JSON.parse(row.document) as SandboxSnapshotRecord);
+  }
+  private ensureRuntimeTables(): void {
+    this.ctx.storage.sql.exec(
+      'CREATE TABLE IF NOT EXISTS weft_runtime_sessions (id TEXT PRIMARY KEY, end_user_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, document TEXT NOT NULL) STRICT',
+    );
+    this.ctx.storage.sql.exec(
+      'CREATE TABLE IF NOT EXISTS weft_runtime_runs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, end_user_id TEXT, idempotency_key TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL, document TEXT NOT NULL) STRICT',
+    );
+    this.ctx.storage.sql.exec(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_runtime_runs_idempotency ON weft_runtime_runs (session_id, idempotency_key) WHERE idempotency_key IS NOT NULL',
+    );
+    this.ctx.storage.sql.exec(
+      'CREATE INDEX IF NOT EXISTS idx_runtime_runs_session ON weft_runtime_runs (session_id, created_at DESC)',
+    );
+  }
+  async runtimeSessionCreate(
+    tenantId: ControlScope,
+    record: RuntimeSessionRecord,
+  ): Promise<{ ok: true; session: RuntimeSessionRecord } | { ok: false; status: 409; code: string; error: string }> {
+    this.scope(tenantId);
+    id.parse(record.id);
+    this.ensureRuntimeTables();
+    const existing = this.ctx.storage.sql
+      .exec<{ id: string }>('SELECT id FROM weft_runtime_sessions WHERE id=?', record.id)
+      .toArray()[0];
+    if (existing) {
+      return { ok: false, status: 409, code: 'SESSION_EXISTS', error: `Session ${record.id} already exists` };
+    }
+    this.ctx.storage.sql.exec(
+      'INSERT INTO weft_runtime_sessions VALUES (?, ?, ?, ?, ?)',
+      record.id,
+      record.endUserId ?? null,
+      record.createdAt,
+      record.updatedAt,
+      JSON.stringify(record),
+    );
+    await this.ctx.storage.sync();
+    return { ok: true, session: record };
+  }
+  async runtimeSessionGet(tenantId: ControlScope, sessionId: string): Promise<RuntimeSessionRecord | undefined> {
+    this.scope(tenantId);
+    id.parse(sessionId);
+    this.ensureRuntimeTables();
+    const row = this.ctx.storage.sql
+      .exec<{ document: string }>('SELECT document FROM weft_runtime_sessions WHERE id=?', sessionId)
+      .toArray()[0];
+    return row ? (JSON.parse(row.document) as RuntimeSessionRecord) : undefined;
+  }
+  async runtimeSessionList(tenantId: ControlScope, endUserId?: string): Promise<RuntimeSessionRecord[]> {
+    this.scope(tenantId);
+    this.ensureRuntimeTables();
+    const rows = endUserId
+      ? this.ctx.storage.sql
+          .exec<{ document: string }>(
+            'SELECT document FROM weft_runtime_sessions WHERE end_user_id=? ORDER BY updated_at DESC LIMIT 200',
+            endUserId,
+          )
+          .toArray()
+      : this.ctx.storage.sql
+          .exec<{ document: string }>(
+            'SELECT document FROM weft_runtime_sessions ORDER BY updated_at DESC LIMIT 200',
+          )
+          .toArray();
+    return rows.map(row => JSON.parse(row.document) as RuntimeSessionRecord);
+  }
+  async runtimeSessionTouch(
+    tenantId: ControlScope,
+    sessionId: string,
+    patch: { updatedAt: string; sandboxId?: string; title?: string },
+  ): Promise<void> {
+    this.scope(tenantId);
+    id.parse(sessionId);
+    this.ensureRuntimeTables();
+    const row = this.ctx.storage.sql
+      .exec<{ document: string }>('SELECT document FROM weft_runtime_sessions WHERE id=?', sessionId)
+      .toArray()[0];
+    if (!row) return;
+    const current = JSON.parse(row.document) as RuntimeSessionRecord;
+    const updated: RuntimeSessionRecord = {
+      ...current,
+      updatedAt: patch.updatedAt,
+      ...(patch.sandboxId ? { sandboxId: patch.sandboxId } : {}),
+      ...(patch.title && !current.title ? { title: patch.title } : {}),
+    };
+    this.ctx.storage.sql.exec(
+      'UPDATE weft_runtime_sessions SET updated_at=?, document=? WHERE id=?',
+      updated.updatedAt,
+      JSON.stringify(updated),
+      sessionId,
+    );
+    await this.ctx.storage.sync();
+  }
+  async runtimeRunCreateOrGet(
+    tenantId: ControlScope,
+    record: RuntimeRunRecord,
+  ): Promise<{ created: boolean; run: RuntimeRunRecord }> {
+    this.scope(tenantId);
+    id.parse(record.id);
+    id.parse(record.sessionId);
+    this.ensureRuntimeTables();
+    if (record.idempotencyKey) {
+      const existing = this.ctx.storage.sql
+        .exec<{ document: string }>(
+          'SELECT document FROM weft_runtime_runs WHERE session_id=? AND idempotency_key=?',
+          record.sessionId,
+          record.idempotencyKey,
+        )
+        .toArray()[0];
+      if (existing) {
+        return { created: false, run: JSON.parse(existing.document) as RuntimeRunRecord };
+      }
+    }
+    this.ctx.storage.sql.exec(
+      'INSERT INTO weft_runtime_runs VALUES (?, ?, ?, ?, ?, ?, ?)',
+      record.id,
+      record.sessionId,
+      record.endUserId ?? null,
+      record.idempotencyKey ?? null,
+      record.status,
+      record.createdAt,
+      JSON.stringify(record),
+    );
+    await this.ctx.storage.sync();
+    return { created: true, run: record };
+  }
+  async runtimeRunUpdate(
+    tenantId: ControlScope,
+    runId: string,
+    patch: Partial<Pick<RuntimeRunRecord, 'status' | 'model' | 'usage' | 'outputText' | 'error' | 'completedAt'>>,
+  ): Promise<RuntimeRunRecord | undefined> {
+    this.scope(tenantId);
+    id.parse(runId);
+    this.ensureRuntimeTables();
+    const row = this.ctx.storage.sql
+      .exec<{ document: string }>('SELECT document FROM weft_runtime_runs WHERE id=?', runId)
+      .toArray()[0];
+    if (!row) return undefined;
+    const current = JSON.parse(row.document) as RuntimeRunRecord;
+    const updated: RuntimeRunRecord = { ...current, ...patch };
+    this.ctx.storage.sql.exec(
+      'UPDATE weft_runtime_runs SET status=?, document=? WHERE id=?',
+      updated.status,
+      JSON.stringify(updated),
+      runId,
+    );
+    await this.ctx.storage.sync();
+    return updated;
+  }
+  async runtimeRunGet(tenantId: ControlScope, runId: string): Promise<RuntimeRunRecord | undefined> {
+    this.scope(tenantId);
+    id.parse(runId);
+    this.ensureRuntimeTables();
+    const row = this.ctx.storage.sql
+      .exec<{ document: string }>('SELECT document FROM weft_runtime_runs WHERE id=?', runId)
+      .toArray()[0];
+    return row ? (JSON.parse(row.document) as RuntimeRunRecord) : undefined;
+  }
+  async runtimeRunList(tenantId: ControlScope, sessionId?: string, endUserId?: string): Promise<RuntimeRunRecord[]> {
+    this.scope(tenantId);
+    this.ensureRuntimeTables();
+    const rows = sessionId && endUserId
+      ? this.ctx.storage.sql
+          .exec<{ document: string }>(
+            'SELECT document FROM weft_runtime_runs WHERE session_id=? AND end_user_id=? ORDER BY created_at DESC LIMIT 200',
+            sessionId,
+            endUserId,
+          )
+          .toArray()
+      : sessionId
+        ? this.ctx.storage.sql
+            .exec<{ document: string }>(
+              'SELECT document FROM weft_runtime_runs WHERE session_id=? ORDER BY created_at DESC LIMIT 200',
+              sessionId,
+            )
+            .toArray()
+        : endUserId
+          ? this.ctx.storage.sql
+              .exec<{ document: string }>(
+                'SELECT document FROM weft_runtime_runs WHERE end_user_id=? ORDER BY created_at DESC LIMIT 200',
+                endUserId,
+              )
+              .toArray()
+          : this.ctx.storage.sql
+              .exec<{ document: string }>(
+                'SELECT document FROM weft_runtime_runs ORDER BY created_at DESC LIMIT 200',
+              )
+              .toArray();
+    return rows.map(row => JSON.parse(row.document) as RuntimeRunRecord);
+  }
 }
 
 export const environmentAddress = (scope: EnvironmentScope): string => {
@@ -1829,6 +2173,7 @@ export class TenantDO extends DurableObject<TenantEnvironment> {
         record.status='deleted';record.updatedAt=new Date().toISOString();delete record.local;
         const journal=this.ctx.storage.sql.exec<{document:string}>('SELECT document FROM weft_environment_lifecycle_jobs WHERE id=?',environmentId).toArray()[0];
         if(journal){const job=JSON.parse(journal.document) as EnvironmentLifecycleJob;job.record=record;this.ctx.storage.sql.exec('UPDATE weft_environment_lifecycle_jobs SET document=?,complete=1 WHERE id=?',JSON.stringify(job),environmentId);}
+        await revokeEnvironmentApiKeys(this.env.CONFIG_DB,tenantId,environmentId);
         await this.writeCatalogue(tenantId,record);return Response.json(record);
       }
       if(action==='delete'&&environmentId==='default')return Response.json({error:'默认环境不能删除，可暂停或重命名'},{status:409});
@@ -1887,6 +2232,9 @@ export class TenantDO extends DurableObject<TenantEnvironment> {
         if(record.copy){const original={tenantId,environmentId:record.copy.sourceId};await this.env.ENVIRONMENTS.getByName(environmentAddress(original)).nativeCopyRelease(original,record.id);}
         const prefix=`packages/${encodeURIComponent(JSON.stringify(scope))}/`,bucket=this.env.PLUGIN_ARTIFACTS;
         if(bucket){const page=await bucket.list({prefix,limit:128});if(page.objects.length){await bucket.delete(page.objects.map(row=>row.key));await this.saveLifecycle(job);return;}}
+        const snapshotPrefix=`snapshots/${encodeURIComponent(JSON.stringify(scope))}/`;
+        if(bucket){const page=await bucket.list({prefix:snapshotPrefix,limit:128});if(page.objects.length){await bucket.delete(page.objects.map(row=>row.key));await this.saveLifecycle(job);return;}}
+        await revokeEnvironmentApiKeys(this.env.CONFIG_DB,tenantId,record.id);
         await environment.nativeLifecycle(scope,'delete',operation.revision);await next('done');return;
       }
       if(operation.phase==='done'){

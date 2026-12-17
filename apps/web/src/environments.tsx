@@ -6,6 +6,7 @@ import {ConfigField} from '@weft/upstream/packages/client/ui-primitives/src/clie
 import type { EnvironmentRecord } from "../../../packages/control-plane/src/contracts.ts";
 import "./environments.css";
 import {LocalHostDialog} from "./local-host-dialog.tsx";
+import {ApiKeysDialog} from "./api-keys-dialog.tsx";
 
 /** The catalogue follows the official system palette outside any environment. */
 function useSystemTheme(): void {
@@ -74,6 +75,7 @@ export function Environments({user}: {user: {id: string; email: string}}): React
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const [localDialog,setLocalDialog]=useState<EnvironmentRecord|null|undefined>();
+  const [apiKeysEnv,setApiKeysEnv]=useState<EnvironmentRecord>();
   const [advanced, setAdvanced] = useState(false);
   const [configuration, setConfiguration] = useState(INITIAL_CONFIGURATION);
   const [copySource,setCopySource]=useState<EnvironmentRecord>();
@@ -182,22 +184,23 @@ export function Environments({user}: {user: {id: string; email: string}}): React
               {environment.status==='failed' && <p className="home-copy-error" role="alert">{environment.copy?.error}</p>}
               {environment.lifecycle?.error && <p className="home-copy-error" role="alert">{environment.lifecycle.error} <Button variant="ghost" size="sm" disabled={editBusy} onClick={()=>void change(environment,environment.lifecycle!.action)}>重试操作</Button></p>}
               <div className="home-card-actions">
-                {environment.status==='failed' && environment.copy ? <Button variant="ghost" size="sm" disabled={copyBusy} onClick={()=>{setCopyRetry(true);setCopySource({id:environment.copy!.sourceId,name:environment.name,createdAt:'',updatedAt:''});setCopyName(environment.name);setCopyRequest(environment.copy!.requestId);setCopyError('');}}>重试复制</Button> : environment.kind!=='local'&&(!environment.status||environment.status==='ready') && <Button variant="ghost" size="sm" onClick={()=>{setCopyRetry(false);setCopySource(environment);setCopyName(`${environment.name} 副本`.slice(0,80));setCopyRequest(crypto.randomUUID());setCopyError('');}}>复制</Button>}
+                {environment.status==='failed' && environment.copy ? <Button variant="ghost" size="sm" disabled={copyBusy} onClick={()=>{setCopyRetry(true);setCopySource({id:environment.copy!.sourceId,name:environment.name,createdAt:'',updatedAt:''});setCopyName(environment.name);setCopyRequest(environment.copy!.requestId);setCopyError('');}}>重试复制</Button> : environment.kind!=='local'&&(!environment.status||environment.status==='ready') && <><Button variant="ghost" size="sm" onClick={()=>setApiKeysEnv(environment)}>API Keys</Button><Button variant="ghost" size="sm" onClick={()=>{setCopyRetry(false);setCopySource(environment);setCopyName(`${environment.name} 副本`.slice(0,80));setCopyRequest(crypto.randomUUID());setCopyError('');}}>复制</Button></>}
                 <Menu open={openMenu===environment.id} align="end" portal
                   anchor={<Button variant="ghost" size="sm" aria-label={`${environment.name} 的更多操作`} aria-haspopup="menu" aria-expanded={openMenu===environment.id} onClick={()=>setOpenMenu(openMenu===environment.id?undefined:environment.id)}>更多操作</Button>}
                   items={[
                     {id:'rename',label:'重命名',disabled:Boolean(environment.status&&!['ready','paused'].includes(environment.status))},
-                    ...(environment.kind==='local'?[{id:'pair',label:'重新配对'},{id:'revoke',label:'断开连接',disabled:!environment.local?.paired}]:[{id:environment.status==='paused'?'resume':'suspend',label:environment.status==='paused'?'恢复环境':'暂停环境',disabled:Boolean(environment.status&&!['ready','paused'].includes(environment.status))}]),
+                    ...(environment.kind==='local'?[{id:'pair',label:'重新配对'},{id:'revoke',label:'断开连接',disabled:!environment.local?.paired}]:[{id:'api-keys',label:'管理 API Keys',disabled:Boolean(environment.status&&environment.status!=='ready')},{id:environment.status==='paused'?'resume':'suspend',label:environment.status==='paused'?'恢复环境':'暂停环境',disabled:Boolean(environment.status&&!['ready','paused'].includes(environment.status))}]),
                     {id:'separator',type:'separator'},
                     {id:'delete',label:environment.id==='default'?'删除环境（默认环境不可删除）':'删除环境',danger:true,disabled:environment.id==='default'||Boolean(environment.status&&!['ready','paused','failed'].includes(environment.status))},
                   ]}
-                  onClose={()=>setOpenMenu(undefined)} onSelect={action=>{setOpenMenu(undefined);if(action==='pair')setLocalDialog(environment);else if(action==='revoke')void api(`environments/${environment.id}/local/pairing`,{method:'DELETE'}).then(load).catch(error=>setError(String(error)));else if(action==='resume')void change(environment,'resume');else if(action==='rename'||action==='suspend'||action==='delete')startEdit(environment,action);}} />
+                  onClose={()=>setOpenMenu(undefined)} onSelect={action=>{setOpenMenu(undefined);if(action==='pair')setLocalDialog(environment);else if(action==='api-keys')setApiKeysEnv(environment);else if(action==='revoke')void api(`environments/${environment.id}/local/pairing`,{method:'DELETE'}).then(load).catch(error=>setError(String(error)));else if(action==='resume')void change(environment,'resume');else if(action==='rename'||action==='suspend'||action==='delete')startEdit(environment,action);}} />
               </div>
               </div>
             ))}
         </section>
       </main>
       {localDialog!==undefined&&<LocalHostDialog environment={localDialog} onClose={()=>setLocalDialog(undefined)} onSaved={record=>setEnvironments(rows=>[...(rows??[]).filter(row=>row.id!==record.id),record])} />}
+      {apiKeysEnv&&<ApiKeysDialog environment={apiKeysEnv} onClose={()=>setApiKeysEnv(undefined)} />}
       <Modal open={Boolean(edit)} title={edit?.action==='rename'?'重命名环境':edit?.action==='suspend'?'暂停环境':'删除环境'} closeLabel="关闭" className="home-create-dialog" onClose={()=>{if(!editBusy)setEdit(undefined);}}
         footer={<><Button variant="outline" disabled={editBusy} onClick={()=>setEdit(undefined)}>取消</Button><Button type="submit" form="edit-environment" variant="primary" className={edit?.action==='delete'?'home-danger':undefined} disabled={editBusy||(edit?.action==='rename'?!editValue.trim():edit?.action==='delete'?editValue!==edit.environment.name:false)}>{editBusy?'正在提交…':edit?.action==='rename'?'保存':edit?.action==='suspend'?'暂停环境':'删除环境'}</Button></>}>
         <form id="edit-environment" className="home-create-form" aria-busy={editBusy} onSubmit={event=>{event.preventDefault();if(edit)void change(edit.environment,edit.action);}}>

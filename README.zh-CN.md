@@ -37,6 +37,7 @@ Weft 适合希望自行托管 Web 编程助手、通过浏览器访问远程工�
 | Cordis 插件 | 从 npm 安装原版 bundle，或在创造模式下由 Agent 编写插件，审核后加载 |
 | 用户隔离 | 使用 Cloudflare Access 身份，将数据与运行权限限定在所属用户和环境 |
 | 本地 DSH 环境 | 安装原生 Host 连接插件，通过出站连接在 Web 使用本机的会话、插件、文件与终端；支持 DSH `0.3.0-rc.2`（连接插件 `0.6.0`）的 `dsh web` 和桌面 App |
+| 程序化 Runtime API 与 SDK | 在首页管理环境级 API Keys（`weft_sk_*`）与单资源短效 Capability Token（`weft_cap_*`），通过 `/api/v1/sandboxes/*`、`/api/v1/sessions/*`、`/api/v1/runs/*` 及 `@weft/sdk` 编程调用独立沙箱与持久 Agent |
 
 本地模式从首页「连接本地 DSH」开始，复制配对码，在本机 DSH 的插件页安装
 `@laciaproject/dsh-local-host`，粘贴配对码并点击「保存并连接」。配置由插件保存，无需下载 JSON。
@@ -170,7 +171,7 @@ npm run dev
 
 私有配置也可通过 `WEFT_DEPLOY_CONFIG` JSON 构建变量提供。`.weft/` 已被 Git 忽略；源码不绑定维护者的 Cloudflare 账号或域名。
 
-具体命令、配置字段、镜像发布及自动部署步骤见 **[部署指南](docs/deployment.md)**。
+具体命令、配置字段、镜像发布、`/api/v1/*` Access Bypass 及自动部署步骤见 **[部署指南](docs/deployment.md)**，Runtime API 契约见 **[Runtime Platform Phase 1 RFC](docs/architecture/runtime-platform-phase1.md)**。
 
 Cloudflare 提供官方 [Deploy to Cloudflare](https://developers.cloudflare.com/workers/platform/deploy-buttons/) 按钮，但目前不能直接完成本项目的全套初始化：Weft 需要两个 Worker、Access 应用及已验证的私有容器镜像。首次部署按指南准备资源；之后可使用 Workers Builds 随 `main` 更新自动部署。参见[一键部署的支持边界](docs/deployment.md#deploy-to-cloudflare)。
 

@@ -1,0 +1,13 @@
+{
+  "name": "@weft/sdk",
+  "version": "0.1.0",
+  "description": "Zero-dependency TypeScript SDK for the Weft Agent Runtime & Sandbox platform",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

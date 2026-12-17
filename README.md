@@ -26,6 +26,7 @@ Weft is an independent adaptation of [DeepSeek Harness](https://github.com/deeps
 | Worker tasks and documents | Recoverable JavaScript tasks, native approvals and Office/PDF/image text extraction using Workers AI |
 | Native Cordis bundles | Install npm packages declaring `dsh.bundle.patch`, or review and load agent-written plugins |
 | Local DSH connection | Use your local Host's workbench, files, plugins and terminals through an outbound connection |
+| Runtime API & SDK | Manage environment-scoped API keys (`weft_sk_*`) and single-resource capability tokens (`weft_cap_*`) from the homepage to drive standalone Sandboxes (`/api/v1/sandboxes/*`), headless Durable Agent Runs (`/api/v1/sessions/*`, `/api/v1/runs/*`) and `@weft/sdk` |
 
 Environment copies exclude conversation history, managed credentials and running processes. Local Host connections support DSH `0.3.0-rc.2` (connector `0.6.0`), from `dsh web` or DeepSeek Harness Desktop.
 
@@ -192,6 +193,7 @@ Project releases require complete CI for the exact commit on `main`. GitHub sour
 ## Documentation and license
 
 - [Deployment](docs/deployment.md) and [local Host connection](docs/deployment/local-host.md)
+- [Runtime Platform Phase 1 RFC](docs/architecture/runtime-platform-phase1.md) (`/api/v1/*` Sandbox & Headless Run APIs and `@weft/sdk`)
 - [Environments](docs/architecture/agent-environments.md) and [environment copying](docs/architecture/environment-copy.md)
 - [Processes and PTYs](docs/architecture/workspace-processes.md)
 - [Browser performance](docs/architecture/browser-performance.md)
