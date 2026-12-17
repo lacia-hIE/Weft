@@ -22,7 +22,7 @@ test('environment settings, plugin switches, presets and workspace membership wo
     }
     const db = await runtime.getD1Database('CONFIG_DB', 'alpha');
     const tables = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name!='d1_migrations'").all<{name: string}>();
-    assert.deepEqual(tables.results.map(row => row.name).sort(), ['environments'], 'D1 holds no environment-internal tables');
+    assert.deepEqual(tables.results.map(row => row.name).sort(), ['api_keys', 'environments'], 'D1 holds only platform catalogue and API key auth tables');
     const updates = await Promise.all([
       a.raw('settings/update', {ns: 'agent-loop', expectedRevision: 0, patch: {maxParallelToolCalls: 3}}),
       a.raw('settings/update', {ns: 'agent-loop', expectedRevision: 0, patch: {maxParallelToolCalls: 7}}),
