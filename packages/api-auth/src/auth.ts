@@ -1,8 +1,10 @@
 import type { EnvironmentRecord } from '../../control-plane/src/contracts.ts';
 import {
+  ALL_ENVIRONMENTS,
   ApiAuthError,
   endUserIdSchema,
   NON_DELEGABLE_CAPABILITY_SCOPES,
+  resourceIdSchema,
   type ApiAuthContext,
   type ApiScope,
   type ResourceGrant,
@@ -51,8 +53,21 @@ function readEndUserHeader(request: Request): string | undefined {
   return parsed.data;
 }
 
-function assertEnvironmentReady(record: EnvironmentRecord | undefined): void {
+function readEnvironmentHeader(request: Request): string | undefined {
+  const raw = request.headers.get('x-weft-environment');
+  if (raw === null || raw.trim() === '') return undefined;
+  const parsed = resourceIdSchema.safeParse(raw.trim());
+  if (!parsed.success) {
+    throw new ApiAuthError(400, 'INVALID_ENVIRONMENT', 'X-Weft-Environment header is invalid');
+  }
+  return parsed.data;
+}
+
+export function assertEnvironmentReady(record: EnvironmentRecord | undefined, explicitTarget = false): void {
   if (!record) {
+    if (explicitTarget) {
+      throw new ApiAuthError(404, 'ENVIRONMENT_NOT_FOUND', 'Target environment not found');
+    }
     throw new ApiAuthError(401, 'AUTH_REVOKED', 'The environment for this credential no longer exists');
   }
   if (record.status === 'deleted') {
@@ -84,9 +99,11 @@ function assertRowActive(
 export async function authenticateApiRequest(
   request: Request,
   deps: ApiAuthDependencies,
+  options: { requireReadyEnvironment?: boolean } = {},
 ): Promise<ApiAuthContext> {
   const token = extractBearerToken(request);
   const headerEndUser = readEndUserHeader(request);
+  const headerEnv = readEnvironmentHeader(request);
   const now = deps.now ? deps.now() : new Date();
   const nowMs = now.getTime();
 
@@ -101,8 +118,25 @@ export async function authenticateApiRequest(
       throw new ApiAuthError(401, 'AUTH_INVALID', 'Invalid API key');
     }
     assertRowActive(row, nowMs);
-    const environment = await deps.checkEnvironment(row.tenant_id, row.environment_id);
-    assertEnvironmentReady(environment);
+
+    const isAllEnvs = row.environment_id === ALL_ENVIRONMENTS;
+    if (!isAllEnvs && headerEnv && headerEnv !== row.environment_id) {
+      throw new ApiAuthError(
+        403,
+        'ENVIRONMENT_DENIED',
+        `API key is pinned to environment "${row.environment_id}" and cannot access "${headerEnv}"`,
+      );
+    }
+    const effectiveEnv = isAllEnvs ? (headerEnv ?? 'default') : row.environment_id;
+
+    // Pinned keys always verify their owning environment is ready.
+    // All-environment keys skip this on tenant-wide routes (e.g. /api/v1/environments, /api/v1/whoami)
+    // so they can create environments or resume a paused default environment.
+    if (!isAllEnvs || options.requireReadyEnvironment) {
+      const environment = await deps.checkEnvironment(row.tenant_id, effectiveEnv);
+      assertEnvironmentReady(environment, isAllEnvs && Boolean(headerEnv));
+    }
+
     if (shouldTouchLastUsed(row.last_used_at, nowMs)) {
       deps.waitUntil(touchApiKeyLastUsed(deps.db, row.key_id, now).catch(() => {}));
     }
@@ -110,7 +144,8 @@ export async function authenticateApiRequest(
       kind: 'api_key',
       keyId: row.key_id,
       tenantId: row.tenant_id,
-      environmentId: row.environment_id,
+      environmentId: effectiveEnv,
+      keyEnvironmentId: row.environment_id,
       scopes: parseStoredScopes(row.scopes_json),
       ...(headerEndUser ? { endUserId: headerEndUser } : {}),
       ...(row.expires_at ? { expiresAt: row.expires_at } : {}),
@@ -134,7 +169,7 @@ export async function authenticateApiRequest(
   if (
     !parentRow
     || parentRow.tenant_id !== candidate.tenantId
-    || parentRow.environment_id !== candidate.environmentId
+    || (parentRow.environment_id !== ALL_ENVIRONMENTS && parentRow.environment_id !== candidate.environmentId)
   ) {
     throw new ApiAuthError(401, 'AUTH_INVALID', 'Capability token issuer is invalid');
   }
@@ -143,11 +178,14 @@ export async function authenticateApiRequest(
   if (!parentScopes.has('tokens:mint') || !candidate.scopes.every(scope => parentScopes.has(scope))) {
     throw new ApiAuthError(401, 'AUTH_REVOKED', 'Capability token exceeds parent key permissions');
   }
+  if (headerEnv && headerEnv !== candidate.environmentId) {
+    throw new ApiAuthError(403, 'ENVIRONMENT_DENIED', 'X-Weft-Environment does not match capability token');
+  }
 
-  const environment = await deps.checkEnvironment(parentRow.tenant_id, parentRow.environment_id);
+  const environment = await deps.checkEnvironment(parentRow.tenant_id, candidate.environmentId);
   assertEnvironmentReady(environment);
 
-  const signingSecret = await deps.signingKey(parentRow.tenant_id, parentRow.environment_id);
+  const signingSecret = await deps.signingKey(parentRow.tenant_id, candidate.environmentId);
   const verified = await verifyCapabilityToken(token, signingSecret);
   if (!verified) {
     throw new ApiAuthError(401, 'AUTH_INVALID', 'Invalid capability token signature');
@@ -162,6 +200,7 @@ export async function authenticateApiRequest(
     keyId: verified.keyId,
     tenantId: verified.tenantId,
     environmentId: verified.environmentId,
+    keyEnvironmentId: verified.environmentId,
     scopes: verified.scopes,
     resource: verified.resource,
     ...(verified.endUserId
@@ -171,6 +210,17 @@ export async function authenticateApiRequest(
         : {}),
     expiresAt: new Date(verified.exp * 1000).toISOString(),
   };
+}
+
+export function requireEnvironmentAccess(auth: ApiAuthContext, targetEnvironmentId: string): void {
+  if (auth.keyEnvironmentId === ALL_ENVIRONMENTS) return;
+  if (auth.keyEnvironmentId !== targetEnvironmentId) {
+    throw new ApiAuthError(
+      403,
+      'ENVIRONMENT_DENIED',
+      `Credential is restricted to environment "${auth.keyEnvironmentId}"`,
+    );
+  }
 }
 
 export function hasScope(auth: ApiAuthContext, scope: ApiScope): boolean {

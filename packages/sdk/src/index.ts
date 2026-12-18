@@ -10,7 +10,7 @@ import type {
   RuntimeRunRecord,
   RuntimeSessionRecord,
 } from '../../runtime-protocol/src/contracts.ts';
-import type { AgentRevision, AgentSpec } from '../../control-plane/src/contracts.ts';
+import type { AgentRevision, AgentSpec, EnvironmentRecord } from '../../control-plane/src/contracts.ts';
 
 export type {
   ApiKeyRecord,
@@ -25,11 +25,13 @@ export type {
   RuntimeSessionRecord,
   AgentRevision,
   AgentSpec,
+  EnvironmentRecord,
 };
 
 export interface WeftClientOptions {
   baseUrl: string;
   apiKey: string;
+  environmentId?: string;
   endUserId?: string;
   fetch?: (input: string, init?: RequestInit) => Promise<{
     ok: boolean;
@@ -57,6 +59,7 @@ export interface WhoAmIResponse {
   keyId: string;
   tenantId: string;
   environmentId: string;
+  keyEnvironmentId: string;
   scopes: ApiScope[];
   resource?: ResourceGrant;
   endUserId?: string;
@@ -346,14 +349,27 @@ export class SessionHandle {
 export class Weft {
   private readonly baseUrl: string;
   private readonly apiKey: string;
+  private readonly environmentId?: string;
   private readonly endUserId?: string;
   private readonly fetchImpl: NonNullable<WeftClientOptions['fetch']>;
 
   constructor(options: WeftClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.apiKey = options.apiKey;
+    if (options.environmentId) this.environmentId = options.environmentId;
     if (options.endUserId) this.endUserId = options.endUserId;
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
+  }
+
+  /** Return a lightweight client targeting a specific environment (using X-Weft-Environment). */
+  withEnvironment(environmentId: string): Weft {
+    return new Weft({
+      baseUrl: this.baseUrl,
+      apiKey: this.apiKey,
+      environmentId,
+      ...(this.endUserId ? { endUserId: this.endUserId } : {}),
+      fetch: this.fetchImpl,
+    });
   }
 
   async requestRaw(
@@ -363,6 +379,7 @@ export class Weft {
   ) {
     const headers: Record<string, string> = {
       authorization: `Bearer ${this.apiKey}`,
+      ...(this.environmentId ? { 'x-weft-environment': this.environmentId } : {}),
       ...(this.endUserId ? { 'x-weft-end-user': this.endUserId } : {}),
       ...(options.accept ? { accept: options.accept } : {}),
       ...(options.body !== undefined ? { 'content-type': 'application/json' } : {}),
@@ -412,9 +429,34 @@ export class Weft {
       this.requestJson('POST', '/api/v1/tokens', input),
   };
 
+  readonly environments = {
+    list: async (): Promise<EnvironmentRecord[]> =>
+      (await this.requestJson<{ environments: EnvironmentRecord[] }>('GET', '/api/v1/environments')).environments,
+    get: async (environmentId: string): Promise<EnvironmentRecord> =>
+      (await this.requestJson<{ environment: EnvironmentRecord }>('GET', `/api/v1/environments/${encodeURIComponent(environmentId)}`)).environment,
+    create: async (input: { id?: string; name: string; configuration?: string }): Promise<EnvironmentRecord> =>
+      (await this.requestJson<{ environment: EnvironmentRecord }>('POST', '/api/v1/environments', input)).environment,
+    rename: async (environmentId: string, name: string): Promise<EnvironmentRecord> =>
+      (await this.requestJson<{ environment: EnvironmentRecord }>('PATCH', `/api/v1/environments/${encodeURIComponent(environmentId)}`, { name })).environment,
+    copy: async (environmentId: string, input: { name: string; requestId?: string }): Promise<EnvironmentRecord> =>
+      (await this.requestJson<{ environment: EnvironmentRecord }>('POST', `/api/v1/environments/${encodeURIComponent(environmentId)}/copy`, {
+        name: input.name,
+        requestId: input.requestId ?? crypto.randomUUID(),
+      })).environment,
+    suspend: async (environmentId: string): Promise<EnvironmentRecord> =>
+      (await this.requestJson<{ environment: EnvironmentRecord }>('POST', `/api/v1/environments/${encodeURIComponent(environmentId)}/lifecycle`, { action: 'suspend' })).environment,
+    resume: async (environmentId: string): Promise<EnvironmentRecord> =>
+      (await this.requestJson<{ environment: EnvironmentRecord }>('POST', `/api/v1/environments/${encodeURIComponent(environmentId)}/lifecycle`, { action: 'resume' })).environment,
+    delete: async (environmentId: string): Promise<EnvironmentRecord> =>
+      (await this.requestJson<{ environment: EnvironmentRecord }>('DELETE', `/api/v1/environments/${encodeURIComponent(environmentId)}`)).environment,
+  };
+
   readonly apiKeys = {
-    list: async (): Promise<ApiKeyRecord[]> => (await this.requestJson<{ keys: ApiKeyRecord[] }>('GET', '/api/v1/api-keys')).keys,
-    create: (input: { name: string; scopes: ApiScope[]; expiresInSeconds?: number }): Promise<{ key: ApiKeyRecord; token: string }> =>
+    list: async (environmentId?: string): Promise<ApiKeyRecord[]> => {
+      const suffix = environmentId ? `?environmentId=${encodeURIComponent(environmentId)}` : '';
+      return (await this.requestJson<{ keys: ApiKeyRecord[] }>('GET', `/api/v1/api-keys${suffix}`)).keys;
+    },
+    create: (input: { name: string; scopes: ApiScope[]; environmentId?: string; expiresInSeconds?: number }): Promise<{ key: ApiKeyRecord; token: string }> =>
       this.requestJson('POST', '/api/v1/api-keys', input),
     revoke: (keyId: string): Promise<{ id: string; revoked: boolean; alreadyRevoked: boolean }> =>
       this.requestJson('DELETE', `/api/v1/api-keys/${encodeURIComponent(keyId)}`),

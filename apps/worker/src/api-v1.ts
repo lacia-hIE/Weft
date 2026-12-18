@@ -1,6 +1,7 @@
 import type { Env } from './index.ts';
 import { controlFor, controlScope, tenantAddress } from '../../../packages/control-plane/src/object.ts';
 import {
+  ALL_ENVIRONMENTS,
   ApiAuthError,
   ApiKeyLimitError,
   DEFAULT_CAPABILITY_TTL_SECONDS,
@@ -10,6 +11,7 @@ import {
   createApiKey,
   createApiKeySchema,
   hasScope,
+  keyEnvironmentIdSchema,
   listApiKeys,
   mintCapabilityTokenSchema,
   requireScope,
@@ -19,6 +21,7 @@ import {
   type ApiAuthContext,
 } from '../../../packages/api-auth/src/index.ts';
 import { HttpError, readJson } from './http.ts';
+import { handleEnvironmentsApiRequest } from './api-environments.ts';
 import { handleSandboxesApiRequest } from './api-sandboxes.ts';
 import { handleRunsApiRequest } from './api-runs.ts';
 
@@ -114,9 +117,20 @@ async function handleApiKeysEndpoint(
   auth: ApiAuthContext,
   keyId?: string,
 ): Promise<Response> {
+  const isAllEnvs = auth.keyEnvironmentId === ALL_ENVIRONMENTS;
+
   if (!keyId && request.method === 'GET') {
     requireScope(auth, 'keys:read');
-    const keys = await listApiKeys(env.CONFIG_DB, auth.tenantId, auth.environmentId);
+    let filterEnv: string | undefined = isAllEnvs ? undefined : auth.keyEnvironmentId;
+    if (isAllEnvs) {
+      const queryEnv = new URL(request.url).searchParams.get('environmentId');
+      if (queryEnv) {
+        const parsed = keyEnvironmentIdSchema.safeParse(queryEnv);
+        if (!parsed.success) return apiError(400, 'INVALID_REQUEST', 'Invalid environmentId filter');
+        filterEnv = parsed.data;
+      }
+    }
+    const keys = await listApiKeys(env.CONFIG_DB, auth.tenantId, filterEnv);
     return apiJson({ keys });
   }
 
@@ -127,6 +141,23 @@ async function handleApiKeysEndpoint(
     if (!parsed.success) {
       return apiError(400, 'INVALID_REQUEST', 'Invalid API key creation body');
     }
+    const targetEnvId = parsed.data.environmentId ?? auth.keyEnvironmentId;
+    if (!isAllEnvs && targetEnvId !== auth.keyEnvironmentId) {
+      return apiError(
+        403,
+        'ENVIRONMENT_DENIED',
+        `Key pinned to "${auth.keyEnvironmentId}" cannot create keys for "${targetEnvId}"`,
+      );
+    }
+    if (targetEnvId !== ALL_ENVIRONMENTS) {
+      const record = await env.TENANTS.getByName(tenantAddress(auth.tenantId)).environment(auth.tenantId, targetEnvId);
+      if (!record || record.status === 'deleted') {
+        return apiError(404, 'ENVIRONMENT_NOT_FOUND', `Environment "${targetEnvId}" not found`);
+      }
+      if (record.kind === 'local') {
+        return apiError(409, 'ENVIRONMENT_UNAVAILABLE', 'Local DSH environments do not support cloud API keys');
+      }
+    }
     const scopes = uniqueScopes(parsed.data.scopes);
     for (const scope of scopes) {
       if (!hasScope(auth, scope)) {
@@ -136,7 +167,7 @@ async function handleApiKeysEndpoint(
     try {
       const created = await createApiKey(env.CONFIG_DB, {
         tenantId: auth.tenantId,
-        environmentId: auth.environmentId,
+        environmentId: targetEnvId,
         name: parsed.data.name,
         scopes,
         createdBy: `api_key:${auth.keyId}`,
@@ -156,7 +187,12 @@ async function handleApiKeysEndpoint(
     if (!apiKeyIdSchema.safeParse(keyId).success) {
       return apiError(400, 'INVALID_REQUEST', 'Invalid API key id');
     }
-    const result = await revokeApiKey(env.CONFIG_DB, auth.tenantId, auth.environmentId, keyId);
+    const result = await revokeApiKey(
+      env.CONFIG_DB,
+      auth.tenantId,
+      isAllEnvs ? undefined : auth.keyEnvironmentId,
+      keyId,
+    );
     if (result === 'not_found') {
       return apiError(404, 'NOT_FOUND', 'API key not found');
     }
@@ -166,6 +202,13 @@ async function handleApiKeysEndpoint(
   return apiError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed', {
     allow: keyId ? 'DELETE' : 'GET, POST',
   });
+}
+
+function requiresReadyEnvironment(pathname: string): boolean {
+  if (pathname === '/api/v1/whoami') return false;
+  if (pathname === '/api/v1/api-keys' || pathname.startsWith('/api/v1/api-keys/')) return false;
+  if (pathname === '/api/v1/environments' || pathname.startsWith('/api/v1/environments/')) return false;
+  return true;
 }
 
 /**
@@ -179,18 +222,21 @@ export async function handlePublicApiRequest(
   ctx: ExecutionContext,
 ): Promise<Response> {
   try {
-    const auth = await authenticateApiRequest(request, {
-      db: env.CONFIG_DB,
-      waitUntil: promise => ctx.waitUntil(promise),
-      checkEnvironment: (tenantId, environmentId) =>
-        env.TENANTS.getByName(tenantAddress(tenantId)).environment(tenantId, environmentId),
-      signingKey: (tenantId, environmentId) => {
-        const scope = controlScope(tenantId, environmentId);
-        return controlFor(env, scope).capabilitySigningKey(scope);
-      },
-    });
-
     const pathname = new URL(request.url).pathname;
+    const auth = await authenticateApiRequest(
+      request,
+      {
+        db: env.CONFIG_DB,
+        waitUntil: promise => ctx.waitUntil(promise),
+        checkEnvironment: (tenantId, environmentId) =>
+          env.TENANTS.getByName(tenantAddress(tenantId)).environment(tenantId, environmentId),
+        signingKey: (tenantId, environmentId) => {
+          const scope = controlScope(tenantId, environmentId);
+          return controlFor(env, scope).capabilitySigningKey(scope);
+        },
+      },
+      { requireReadyEnvironment: requiresReadyEnvironment(pathname) },
+    );
 
     if (pathname === '/api/v1/whoami') {
       if (request.method !== 'GET') {
@@ -201,6 +247,7 @@ export async function handlePublicApiRequest(
         keyId: auth.keyId,
         tenantId: auth.tenantId,
         environmentId: auth.environmentId,
+        keyEnvironmentId: auth.keyEnvironmentId,
         scopes: auth.scopes,
         ...(auth.resource ? { resource: auth.resource } : {}),
         ...(auth.endUserId ? { endUserId: auth.endUserId } : {}),
@@ -219,6 +266,9 @@ export async function handlePublicApiRequest(
     if (keysMatch) {
       return await handleApiKeysEndpoint(request, env, auth, keysMatch[1]);
     }
+
+    const envResponse = await handleEnvironmentsApiRequest(request, env, auth);
+    if (envResponse) return envResponse;
 
     const sandboxResponse = await handleSandboxesApiRequest(request, env, auth);
     if (sandboxResponse) return sandboxResponse;

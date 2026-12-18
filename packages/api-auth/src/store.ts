@@ -130,14 +130,21 @@ export async function createApiKey(
 export async function listApiKeys(
   db: D1Database,
   tenantId: string,
-  environmentId: string,
+  environmentId?: string,
 ): Promise<ApiKeyRecord[]> {
-  const { results } = await db
-    .prepare(
-      'SELECT key_id, tenant_id, environment_id, name, key_prefix, key_hash, scopes_json, created_by, created_at, expires_at, revoked_at, last_used_at FROM api_keys WHERE tenant_id = ? AND environment_id = ? ORDER BY created_at DESC',
-    )
-    .bind(tenantId, environmentId)
-    .all<StoredApiKeyRow>();
+  const { results } = environmentId
+    ? await db
+        .prepare(
+          'SELECT key_id, tenant_id, environment_id, name, key_prefix, key_hash, scopes_json, created_by, created_at, expires_at, revoked_at, last_used_at FROM api_keys WHERE tenant_id = ? AND environment_id = ? ORDER BY created_at DESC',
+        )
+        .bind(tenantId, environmentId)
+        .all<StoredApiKeyRow>()
+    : await db
+        .prepare(
+          'SELECT key_id, tenant_id, environment_id, name, key_prefix, key_hash, scopes_json, created_by, created_at, expires_at, revoked_at, last_used_at FROM api_keys WHERE tenant_id = ? ORDER BY created_at DESC',
+        )
+        .bind(tenantId)
+        .all<StoredApiKeyRow>();
   return results.map(toApiKeyRecord);
 }
 
@@ -156,20 +163,32 @@ export async function getApiKeyRow(
 export async function revokeApiKey(
   db: D1Database,
   tenantId: string,
-  environmentId: string,
+  environmentId: string | undefined,
   keyId: string,
   now = new Date(),
 ): Promise<'revoked' | 'already_revoked' | 'not_found'> {
-  const existing = await db
-    .prepare('SELECT revoked_at FROM api_keys WHERE key_id = ? AND tenant_id = ? AND environment_id = ?')
-    .bind(keyId, tenantId, environmentId)
-    .first<{ revoked_at: string | null }>();
+  const existing = environmentId
+    ? await db
+        .prepare('SELECT revoked_at FROM api_keys WHERE key_id = ? AND tenant_id = ? AND environment_id = ?')
+        .bind(keyId, tenantId, environmentId)
+        .first<{ revoked_at: string | null }>()
+    : await db
+        .prepare('SELECT revoked_at FROM api_keys WHERE key_id = ? AND tenant_id = ?')
+        .bind(keyId, tenantId)
+        .first<{ revoked_at: string | null }>();
   if (!existing) return 'not_found';
   if (existing.revoked_at) return 'already_revoked';
-  await db
-    .prepare('UPDATE api_keys SET revoked_at = ? WHERE key_id = ? AND tenant_id = ? AND environment_id = ? AND revoked_at IS NULL')
-    .bind(now.toISOString(), keyId, tenantId, environmentId)
-    .run();
+  if (environmentId) {
+    await db
+      .prepare('UPDATE api_keys SET revoked_at = ? WHERE key_id = ? AND tenant_id = ? AND environment_id = ? AND revoked_at IS NULL')
+      .bind(now.toISOString(), keyId, tenantId, environmentId)
+      .run();
+  } else {
+    await db
+      .prepare('UPDATE api_keys SET revoked_at = ? WHERE key_id = ? AND tenant_id = ? AND revoked_at IS NULL')
+      .bind(now.toISOString(), keyId, tenantId)
+      .run();
+  }
   return 'revoked';
 }
 

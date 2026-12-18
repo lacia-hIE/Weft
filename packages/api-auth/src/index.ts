@@ -1,4 +1,5 @@
 export {
+  ALL_ENVIRONMENTS,
   API_SCOPES,
   NON_DELEGABLE_CAPABILITY_SCOPES,
   MAX_API_KEYS_PER_ENVIRONMENT,
@@ -11,6 +12,7 @@ export {
   apiKeyIdSchema,
   endUserIdSchema,
   resourceIdSchema,
+  keyEnvironmentIdSchema,
   resourceGrantSchema,
   createApiKeySchema,
   mintCapabilityTokenSchema,
@@ -51,10 +53,12 @@ export {
 } from './store.ts';
 
 export {
+  assertEnvironmentReady,
   authenticateApiRequest,
   hasScope,
   requireScope,
   requireResource,
   requireEndUserMatch,
+  requireEnvironmentAccess,
   type ApiAuthDependencies,
 } from './auth.ts';

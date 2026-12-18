@@ -50,9 +50,11 @@ function keyStatus(record: ApiKeyRecord): { label: string; inactive: boolean } {
 export function ApiKeysDialog({
   environment,
   onClose,
+  onOpenGlobal,
 }: {
   environment: EnvironmentRecord;
   onClose: () => void;
+  onOpenGlobal?: () => void;
 }): ReactNode {
   const [keys, setKeys] = useState<ApiKeyRecord[]>();
   const [loading, setLoading] = useState(true);
@@ -140,7 +142,16 @@ export function ApiKeysDialog({
       closeLabel="关闭"
       className="apikeys-dialog"
       onClose={() => { if (!creating && !revokingId) onClose(); }}
-      footer={<Button variant="outline" disabled={creating || Boolean(revokingId)} onClick={onClose}>关闭</Button>}
+      footer={
+        <>
+          {onOpenGlobal && (
+            <Button variant="ghost" disabled={creating || Boolean(revokingId)} onClick={onOpenGlobal}>
+              打开全局 API 管理 →
+            </Button>
+          )}
+          <Button variant="outline" disabled={creating || Boolean(revokingId)} onClick={onClose}>关闭</Button>
+        </>
+      }
     >
       <div className="apikeys-body">
         <p className="apikeys-hint">

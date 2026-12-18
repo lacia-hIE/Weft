@@ -199,7 +199,10 @@ Weft 在 `/api/v1/*` 下提供独立的 **Sandbox API** 与 **Headless Agent Run
 
 3. **在控制台创建并管理 API Key**
 
-   登录 Weft 首页，在目标云端环境卡片点击 **API Keys**（或「更多操作 → 管理 API Keys」），按最小权限勾选所需 Scope（如 `sandboxes:*`、`sessions:*`、`agents:*`、`tokens:mint`）并设置有效期。明文密钥（`weft_sk_...`）仅在创建时展示一次，数据库只保留 SHA-256 哈希；撤销后立即生效，环境暂停或删除也会同步阻断／撤销该环境的全部 API Key。
+   登录 Weft 首页，在顶栏切换到 **API Keys** 管理中心（或在单个云端环境卡片点击 **API Keys**），统一管理所有 `weft_sk_*` 密钥：
+   - **全部环境 (`*`)**：可配合 `environments:read/write/lifecycle` 通过 `/api/v1/environments/*` 编程创建、复制、暂停、恢复和删除环境，调用 `/api/v1/sandboxes` 或 `/api/v1/sessions` 时用请求头 `X-Weft-Environment: <envId>` 指定目标环境（未传时默认 `default`）。
+   - **限定单个环境**：最小权限绑定单个 `environmentId`，环境删除时自动失效。
+   - 明文密钥仅在创建或轮换时展示一次，数据库只保留 SHA-256 哈希；可在 **API Keys** 页一键点击「检测 `/api/v1/*` 连通性」验证 Access Bypass 是否已生效。
 
 4. **安全边界与前端直连**
 

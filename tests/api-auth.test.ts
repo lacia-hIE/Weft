@@ -199,6 +199,7 @@ test('capability tokens enforce resource scoping, anti-escalation, tamper reject
       keyId: root.key.id,
       tenantId: alphaTenant,
       environmentId: 'default',
+      keyEnvironmentId: 'default',
       scopes: ['sandboxes:read' as const],
       resource: capInfo.resource,
       endUserId: capInfo.endUserId,

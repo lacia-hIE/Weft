@@ -7,6 +7,7 @@ import type { EnvironmentRecord } from "../../../packages/control-plane/src/cont
 import "./environments.css";
 import {LocalHostDialog} from "./local-host-dialog.tsx";
 import {ApiKeysDialog} from "./api-keys-dialog.tsx";
+import {ApiKeysPanel} from "./api-keys-panel.tsx";
 
 /** The catalogue follows the official system palette outside any environment. */
 function useSystemTheme(): void {
@@ -76,6 +77,11 @@ export function Environments({user}: {user: {id: string; email: string}}): React
   const [creating, setCreating] = useState(false);
   const [localDialog,setLocalDialog]=useState<EnvironmentRecord|null|undefined>();
   const [apiKeysEnv,setApiKeysEnv]=useState<EnvironmentRecord>();
+  const [activeTab,setActiveTab]=useState<'environments'|'api-keys'>('environments');
+  const [apiKeysFilter,setApiKeysFilter]=useState<string>('all');
+  const [envSearch,setEnvSearch]=useState('');
+  const [envFilter,setEnvFilter]=useState<'all'|'ready'|'paused'|'local'>('all');
+  const [copiedEnvId,setCopiedEnvId]=useState<string>();
   const [advanced, setAdvanced] = useState(false);
   const [configuration, setConfiguration] = useState(INITIAL_CONFIGURATION);
   const [copySource,setCopySource]=useState<EnvironmentRecord>();
@@ -141,6 +147,41 @@ export function Environments({user}: {user: {id: string; email: string}}): React
       default:return '进入工作台 →';
     }
   }
+  function statusTone(environment:EnvironmentRecord):'ready'|'paused'|'busy'|'error' {
+    if(environment.kind==='local')return environment.local?.online?'ready':'paused';
+    switch(environment.status){
+      case 'copying':case 'pausing':case 'resuming':case 'deleting':return 'busy';
+      case 'failed':return 'error';
+      case 'paused':return 'paused';
+      default:return 'ready';
+    }
+  }
+  const envCounts=useMemo(()=>{
+    const rows=environments??[];
+    return {
+      all:rows.length,
+      ready:rows.filter(r=>r.kind!=='local'&&(!r.status||r.status==='ready')).length,
+      paused:rows.filter(r=>r.status==='paused').length,
+      local:rows.filter(r=>r.kind==='local').length,
+    };
+  },[environments]);
+  const filteredEnvironments=useMemo(()=>{
+    const q=envSearch.trim().toLowerCase();
+    return (environments??[]).filter(row=>{
+      if(envFilter==='ready'&&(row.kind==='local'||(row.status&&row.status!=='ready')))return false;
+      if(envFilter==='paused'&&row.status!=='paused')return false;
+      if(envFilter==='local'&&row.kind!=='local')return false;
+      if(q&&!row.name.toLowerCase().includes(q)&&!row.id.toLowerCase().includes(q))return false;
+      return true;
+    });
+  },[environments,envFilter,envSearch]);
+  function copyEnvironmentId(envId:string,event:React.MouseEvent):void {
+    event.preventDefault();event.stopPropagation();
+    void navigator.clipboard?.writeText(envId).then(()=>{
+      setCopiedEnvId(envId);
+      setTimeout(()=>setCopiedEnvId(cur=>cur===envId?undefined:cur),1500);
+    }).catch(()=>{});
+  }
   async function create(): Promise<void> {
     if (busy || !name.trim() || yamlError) return;
     setBusy(true); setCreateError('');
@@ -154,7 +195,18 @@ export function Environments({user}: {user: {id: string; email: string}}): React
   return (
     <div className="home">
       <header className="home-bar">
-        <BrandWordmark size={24} className="home-brand" />
+        <div className="home-bar-left">
+          <BrandWordmark size={24} className="home-brand" />
+          <nav className="home-nav" role="tablist" aria-label="控制台导航">
+            <button type="button" role="tab" className="home-nav-tab" aria-selected={activeTab==='environments'} onClick={()=>setActiveTab('environments')}>
+              <span>环境</span>
+              {environments && <span className="home-nav-count">{environments.length}</span>}
+            </button>
+            <button type="button" role="tab" className="home-nav-tab" aria-selected={activeTab==='api-keys'} onClick={()=>{setApiKeysFilter('all');setActiveTab('api-keys');}}>
+              <span>API Keys</span>
+            </button>
+          </nav>
+        </div>
         <div className="home-account">
           <span className="home-avatar" aria-hidden><IconUserOutlineRegular size={18} /></span>
           <span className="home-identity"><span className="home-identity-label">已登录</span><span className="home-email" title={user.email}>{user.email}</span></span>
@@ -162,16 +214,38 @@ export function Environments({user}: {user: {id: string; email: string}}): React
         </div>
       </header>
       <main className="home-main">
+        {activeTab === 'api-keys' ? (
+          <ApiKeysPanel environments={environments} initialEnvFilter={apiKeysFilter} />
+        ) : (<>
         <section className="home-intro">
           <div><h1>我的环境</h1><p>每个环境独立保存预设、插件、模型配置、会话与工作区。</p></div>
           <div className="home-intro-actions"><Button variant="outline" onClick={()=>setLocalDialog(null)}>连接本地 DSH</Button><Button variant="primary" icon={<IconPlusOutlineRegular size={16} />} onClick={() => setCreating(true)}>创建环境</Button></div>
         </section>
-        <div className="home-list-heading"><h2>所有环境</h2>{environments && <span>{environments.length} 个环境</span>}</div>
+        {environments && environments.length > 0 && (
+          <div className="home-toolbar">
+            <div className="home-toolbar-search">
+              <Input aria-label="搜索环境" placeholder="按名称或环境 ID 搜索…" value={envSearch} onChange={event=>setEnvSearch(event.target.value)} />
+            </div>
+            <div className="home-filters" role="group" aria-label="环境状态筛选">
+              {([
+                ['all', `全部 (${envCounts.all})`],
+                ['ready', `运行中 (${envCounts.ready})`],
+                ['paused', `已暂停 (${envCounts.paused})`],
+                ['local', `本地 DSH (${envCounts.local})`],
+              ] as const).map(([key, label]) => (
+                <button key={key} type="button" className="home-filter-pill" aria-pressed={envFilter===key} onClick={()=>setEnvFilter(key)}>{label}</button>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="home-list-heading"><h2>所有环境</h2>{environments && <span>{filteredEnvironments.length === environments.length ? `${environments.length} 个环境` : `显示 ${filteredEnvironments.length} / ${environments.length} 个环境`}</span>}</div>
         {error && <p className="home-error" role="alert">{error} <Button variant="ghost" size="sm" onClick={() => {setError(''); void load().catch(error => setError(String(error)));}}>重试</Button></p>}
         <section className="home-grid" aria-label="环境列表" aria-busy={environments === undefined}>
           {environments === undefined
             ? [0, 1].map(index => <div key={index} className="home-card home-card-loading" aria-hidden />)
-            : environments.map(environment => (
+            : filteredEnvironments.length === 0
+              ? <div className="home-empty-state">没有符合筛选条件的环境。<Button variant="ghost" size="sm" onClick={()=>{setEnvSearch('');setEnvFilter('all');}}>重置筛选</Button></div>
+              : filteredEnvironments.map(environment => (
               <div key={environment.id} className="home-card-frame">
               {React.createElement((environment.status&&environment.status!=='ready')||(environment.kind==='local'&&!environment.local?.online)?'div':'a', {className:'home-card',...((environment.status&&environment.status!=='ready')||(environment.kind==='local'&&!environment.local?.online)?{}:{'aria-label':`进入 ${environment.name}`,href:environment.kind==='local'?tenantPath(`environments/${environment.id}/local/web/`):`/agents/${environment.id}`})}, <>
                 <span className="home-card-mark" aria-hidden><FishLogo size={18} /></span>
@@ -179,12 +253,23 @@ export function Environments({user}: {user: {id: string; email: string}}): React
                   <span className="home-card-title"><strong>{environment.name}</strong>{environment.kind==='local'&&<Tag tone="outline">本地</Tag>}{environment.id === 'default' && <Tag tone="outline">默认</Tag>}</span>
                   <span className="home-card-meta"><code>{environment.id}</code><span>更新于 {updated.format(new Date(environment.updatedAt))}</span></span>
                 </span>
-                <span className="home-card-open">{statusLabel(environment)}</span>
+                <span className="home-card-open"><span className="home-card-footer-status"><span className="home-status-dot" data-state={statusTone(environment)} aria-hidden />{statusLabel(environment)}</span></span>
               </>)}
               {environment.status==='failed' && <p className="home-copy-error" role="alert">{environment.copy?.error}</p>}
               {environment.lifecycle?.error && <p className="home-copy-error" role="alert">{environment.lifecycle.error} <Button variant="ghost" size="sm" disabled={editBusy} onClick={()=>void change(environment,environment.lifecycle!.action)}>重试操作</Button></p>}
               <div className="home-card-actions">
-                {environment.status==='failed' && environment.copy ? <Button variant="ghost" size="sm" disabled={copyBusy} onClick={()=>{setCopyRetry(true);setCopySource({id:environment.copy!.sourceId,name:environment.name,createdAt:'',updatedAt:''});setCopyName(environment.name);setCopyRequest(environment.copy!.requestId);setCopyError('');}}>重试复制</Button> : environment.kind!=='local'&&(!environment.status||environment.status==='ready') && <><Button variant="ghost" size="sm" onClick={()=>setApiKeysEnv(environment)}>API Keys</Button><Button variant="ghost" size="sm" onClick={()=>{setCopyRetry(false);setCopySource(environment);setCopyName(`${environment.name} 副本`.slice(0,80));setCopyRequest(crypto.randomUUID());setCopyError('');}}>复制</Button></>}
+                <button type="button" className="home-id-copy" title={`复制环境 ID：${environment.id}`} onClick={event=>copyEnvironmentId(environment.id,event)}>
+                  {copiedEnvId===environment.id?'已复制 ID':'复制 ID'}
+                </button>
+                <div className="home-card-action-group">
+                {environment.status==='failed' && environment.copy
+                  ? <Button variant="ghost" size="sm" disabled={copyBusy} onClick={()=>{setCopyRetry(true);setCopySource({id:environment.copy!.sourceId,name:environment.name,createdAt:'',updatedAt:''});setCopyName(environment.name);setCopyRequest(environment.copy!.requestId);setCopyError('');}}>重试复制</Button>
+                  : environment.status==='paused'
+                    ? <Button variant="outline" size="sm" disabled={editBusy} onClick={()=>void change(environment,'resume')}>恢复环境</Button>
+                    : environment.kind!=='local'&&(!environment.status||environment.status==='ready') && <>
+                        <Button variant="ghost" size="sm" onClick={()=>setApiKeysEnv(environment)}>API Keys</Button>
+                        <Button variant="ghost" size="sm" onClick={()=>{setCopyRetry(false);setCopySource(environment);setCopyName(`${environment.name} 副本`.slice(0,80));setCopyRequest(crypto.randomUUID());setCopyError('');}}>复制</Button>
+                      </>}
                 <Menu open={openMenu===environment.id} align="end" portal
                   anchor={<Button variant="ghost" size="sm" aria-label={`${environment.name} 的更多操作`} aria-haspopup="menu" aria-expanded={openMenu===environment.id} onClick={()=>setOpenMenu(openMenu===environment.id?undefined:environment.id)}>更多操作</Button>}
                   items={[
@@ -194,13 +279,15 @@ export function Environments({user}: {user: {id: string; email: string}}): React
                     {id:'delete',label:environment.id==='default'?'删除环境（默认环境不可删除）':'删除环境',danger:true,disabled:environment.id==='default'||Boolean(environment.status&&!['ready','paused','failed'].includes(environment.status))},
                   ]}
                   onClose={()=>setOpenMenu(undefined)} onSelect={action=>{setOpenMenu(undefined);if(action==='pair')setLocalDialog(environment);else if(action==='api-keys')setApiKeysEnv(environment);else if(action==='revoke')void api(`environments/${environment.id}/local/pairing`,{method:'DELETE'}).then(load).catch(error=>setError(String(error)));else if(action==='resume')void change(environment,'resume');else if(action==='rename'||action==='suspend'||action==='delete')startEdit(environment,action);}} />
+                </div>
               </div>
               </div>
             ))}
         </section>
+        </>)}
       </main>
       {localDialog!==undefined&&<LocalHostDialog environment={localDialog} onClose={()=>setLocalDialog(undefined)} onSaved={record=>setEnvironments(rows=>[...(rows??[]).filter(row=>row.id!==record.id),record])} />}
-      {apiKeysEnv&&<ApiKeysDialog environment={apiKeysEnv} onClose={()=>setApiKeysEnv(undefined)} />}
+      {apiKeysEnv&&<ApiKeysDialog environment={apiKeysEnv} onClose={()=>setApiKeysEnv(undefined)} onOpenGlobal={()=>{const target=apiKeysEnv.id;setApiKeysEnv(undefined);setApiKeysFilter(target);setActiveTab('api-keys');}} />}
       <Modal open={Boolean(edit)} title={edit?.action==='rename'?'重命名环境':edit?.action==='suspend'?'暂停环境':'删除环境'} closeLabel="关闭" className="home-create-dialog" onClose={()=>{if(!editBusy)setEdit(undefined);}}
         footer={<><Button variant="outline" disabled={editBusy} onClick={()=>setEdit(undefined)}>取消</Button><Button type="submit" form="edit-environment" variant="primary" className={edit?.action==='delete'?'home-danger':undefined} disabled={editBusy||(edit?.action==='rename'?!editValue.trim():edit?.action==='delete'?editValue!==edit.environment.name:false)}>{editBusy?'正在提交…':edit?.action==='rename'?'保存':edit?.action==='suspend'?'暂停环境':'删除环境'}</Button></>}>
         <form id="edit-environment" className="home-create-form" aria-busy={editBusy} onSubmit={event=>{event.preventDefault();if(edit)void change(edit.environment,edit.action);}}>

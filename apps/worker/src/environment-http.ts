@@ -23,6 +23,9 @@ export async function resolveEnvironmentRequest(
       url.pathname,
     );
   if (!match) {
+    if (/^\/v1\/tenants\/([^/]+)\/api-keys(?:\/|$)/.test(url.pathname)) {
+      return { request };
+    }
     const legacy=/^\/v1\/tenants\/([^/]+)\//.exec(url.pathname);
     if(legacy){
       if(legacy[1]!==principal.tenantId)throw new HttpError(403,'Tenant access denied');
