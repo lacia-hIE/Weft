@@ -1,11 +1,15 @@
 export {
   runtimeMetadataSchema,
+  acpEngineConfigSchema,
+  runtimeEngineConfigSchema,
   createSessionSchema,
   createRunSchema,
   approveRunSchema,
   replyRunSchema,
   generateSessionId,
   generateRunId,
+  type AcpEngineConfig,
+  type RuntimeEngineConfig,
   type CreateSessionInput,
   type CreateRunInput,
   type ApproveRunInput,
@@ -16,6 +20,27 @@ export {
   type RuntimeRunRecord,
   type RuntimeEvent,
 } from './contracts.ts';
+
+export {
+  AgUiRunEncoder,
+  type EventProtocol,
+  type JsonPatchOp,
+  type AgUiEvent,
+} from './ag-ui.ts';
+
+export {
+  resumeRunSchema,
+  InterruptRegistry,
+  type InterruptKind,
+  type PendingInterrupt,
+  type ResumeRunInput,
+  type InterruptResolutionInput,
+} from './interrupts.ts';
+
+export {
+  WeftRuntimeEventBridge,
+  type WeftRuntimeBridgeOptions,
+} from './bridge-plugin.ts';
 
 export {
   translateSessionEvent,

@@ -17,6 +17,9 @@ import {
   generateRunId,
   generateSessionId,
   replyRunSchema,
+  resumeRunSchema,
+  type EventProtocol,
+  type PendingInterrupt,
   type RuntimeEvent,
   type RuntimeRunRecord,
   type RuntimeSessionRecord,
@@ -179,6 +182,7 @@ async function handleCreateSession(
       : {}),
     ...(data.sandboxId ? { sandboxId: data.sandboxId } : {}),
     ...(data.persona ? { persona: data.persona } : {}),
+    ...(data.engine ? { engine: data.engine } : {}),
     createdAt: nowIso,
     updatedAt: nowIso,
     ...(data.metadata ? { metadata: data.metadata } : {}),
@@ -245,7 +249,17 @@ async function handleCreateRun(
   const sessionDo = env.SESSIONS.getByName(sessionAddress(scope));
   const effectiveAgent = data.agent ?? session.agent;
   const effectivePersona = data.persona ?? session.persona ?? `You are the assistant for tenant ${auth.tenantId}.`;
-  const wantsStream = data.stream || (request.headers.get('accept')?.split(',').some(t => t.trim().split(';')[0] === 'text/event-stream') ?? false);
+  const url = new URL(request.url);
+  const queryProtocol = url.searchParams.get('protocol');
+  const acceptTypes = (request.headers.get('accept') ?? '').split(',').map(t => t.trim().split(';')[0]);
+  const protocol: EventProtocol = queryProtocol === 'ag-ui'
+    || data.protocol === 'ag-ui'
+    || acceptTypes.includes('application/vnd.ag-ui+event-stream')
+    ? 'ag-ui'
+    : 'weft-v1';
+  const wantsStream = data.stream
+    || acceptTypes.includes('text/event-stream')
+    || acceptTypes.includes('application/vnd.ag-ui+event-stream');
 
   if (wantsStream) {
     const stop = () => { ctx.waitUntil(sessionDo.cancel(scope, run.id).then(() => {})); };
@@ -258,6 +272,8 @@ async function handleCreateRun(
         runId: run.id,
         text: data.input,
         persona: effectivePersona,
+        protocol,
+        ...(session.engine ? { engine: session.engine } : {}),
         ...(effectiveSandboxId ? { workspaceId: effectiveSandboxId } : {}),
         ...(effectiveAgent ? { agent: effectiveAgent } : {}),
         ...(data.callbackUrl ? { callbackUrl: data.callbackUrl } : {}),
@@ -272,6 +288,7 @@ async function handleCreateRun(
     runId: run.id,
     text: data.input,
     persona: effectivePersona,
+    ...(session.engine ? { engine: session.engine } : {}),
     ...(effectiveSandboxId ? { workspaceId: effectiveSandboxId } : {}),
     ...(effectiveAgent ? { agent: effectiveAgent } : {}),
     ...(data.callbackUrl ? { callbackUrl: data.callbackUrl } : {}),
@@ -401,7 +418,7 @@ export async function handleRunsApiRequest(
     return apiJson({ runs });
   }
 
-  const runMatch = /^\/api\/v1\/runs\/([^/]+)(?:\/(cancel|approve|reply))?$/.exec(pathname);
+  const runMatch = /^\/api\/v1\/runs\/([^/]+)(?:\/(cancel|approve|reply|resume))?$/.exec(pathname);
   if (runMatch) {
     const runId = runMatch[1]!;
     const action = runMatch[2];
@@ -414,7 +431,15 @@ export async function handleRunsApiRequest(
         return apiError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed', { allow: 'GET' });
       }
       requireScope(auth, 'sessions:read');
-      return apiJson({ run });
+      const scope = sessionScopeOf(auth, run.sessionId);
+      let pendingInterrupts: PendingInterrupt[] = [];
+      if (run.status === 'running' || run.status === 'queued') {
+        const res = await env.SESSIONS.getByName(sessionAddress(scope)).runtimePendingInterrupts(scope, run.id);
+        if (res.ok) {
+          pendingInterrupts = ((await res.json()) as { interrupts: PendingInterrupt[] }).interrupts;
+        }
+      }
+      return apiJson({ run, pendingInterrupts });
     }
 
     if (request.method !== 'POST') {
@@ -442,7 +467,14 @@ export async function handleRunsApiRequest(
       if (!parsed.success) {
         return apiError(400, 'INVALID_REQUEST', parsed.error.issues[0]?.message ?? 'Invalid approval payload');
       }
-      return apiError(409, 'NO_PENDING_APPROVAL', `No pending approval ${parsed.data.approvalId} on run ${run.id}`);
+      const scope = sessionScopeOf(auth, run.sessionId);
+      const res = await env.SESSIONS.getByName(sessionAddress(scope)).runtimeResolveInterrupt(
+        scope,
+        run.id,
+        parsed.data.approvalId,
+        { decision: parsed.data.decision, scope: parsed.data.scope },
+      );
+      return apiJson(await res.json(), res.status);
     }
 
     if (action === 'reply') {
@@ -452,7 +484,35 @@ export async function handleRunsApiRequest(
       if (!parsed.success) {
         return apiError(400, 'INVALID_REQUEST', parsed.error.issues[0]?.message ?? 'Invalid reply payload');
       }
-      return apiError(409, 'NO_PENDING_QUESTION', `No pending question ${parsed.data.questionId} on run ${run.id}`);
+      const scope = sessionScopeOf(auth, run.sessionId);
+      const res = await env.SESSIONS.getByName(sessionAddress(scope)).runtimeResolveInterrupt(
+        scope,
+        run.id,
+        parsed.data.questionId,
+        { answer: parsed.data.answer },
+      );
+      return apiJson(await res.json(), res.status);
+    }
+
+    if (action === 'resume') {
+      const raw = await readJson(request, 16_384);
+      const parsed = resumeRunSchema.safeParse(raw);
+      if (!parsed.success) {
+        return apiError(400, 'INVALID_REQUEST', parsed.error.issues[0]?.message ?? 'Invalid resume payload');
+      }
+      requireScope(auth, parsed.data.decision !== undefined ? 'sessions:approve' : 'sessions:run');
+      const scope = sessionScopeOf(auth, run.sessionId);
+      const res = await env.SESSIONS.getByName(sessionAddress(scope)).runtimeResolveInterrupt(
+        scope,
+        run.id,
+        parsed.data.interruptId,
+        {
+          ...(parsed.data.decision !== undefined ? { decision: parsed.data.decision } : {}),
+          scope: parsed.data.scope,
+          ...(parsed.data.answer !== undefined ? { answer: parsed.data.answer } : {}),
+        },
+      );
+      return apiJson(await res.json(), res.status);
     }
   }
 

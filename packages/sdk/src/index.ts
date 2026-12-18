@@ -6,10 +6,14 @@ import type {
   SandboxSnapshotRecord,
 } from '../../sandbox/src/contracts.ts';
 import type {
+  AcpEngineConfig,
+  RuntimeEngineConfig,
   RuntimeEvent,
   RuntimeRunRecord,
   RuntimeSessionRecord,
 } from '../../runtime-protocol/src/contracts.ts';
+import type { AgUiEvent, EventProtocol, JsonPatchOp } from '../../runtime-protocol/src/ag-ui.ts';
+import type { PendingInterrupt } from '../../runtime-protocol/src/interrupts.ts';
 import type { AgentRevision, AgentSpec, EnvironmentRecord } from '../../control-plane/src/contracts.ts';
 
 export type {
@@ -20,9 +24,15 @@ export type {
   SandboxContainerInstance,
   SandboxRecord,
   SandboxSnapshotRecord,
+  AcpEngineConfig,
+  RuntimeEngineConfig,
   RuntimeEvent,
   RuntimeRunRecord,
   RuntimeSessionRecord,
+  AgUiEvent,
+  EventProtocol,
+  JsonPatchOp,
+  PendingInterrupt,
   AgentRevision,
   AgentSpec,
   EnvironmentRecord,
@@ -313,11 +323,30 @@ export class SessionHandle {
     } = {},
   ): AsyncGenerator<RuntimeEvent> {
     const response = await this.client.requestRaw('POST', `/api/v1/sessions/${encodeURIComponent(this.id)}/runs`, {
-      body: { input, ...options, stream: true },
+      body: { input, ...options, stream: true, protocol: 'weft-v1' },
       accept: 'text/event-stream',
     });
     if (!response.body) return;
     yield* parseSseStream(response.body, (_event, data) => data as RuntimeEvent);
+  }
+
+  /** Stream a run using the AG-UI v1 event protocol (RUN_STARTED, REASONING_*, TEXT_MESSAGE_*, TOOL_CALL_*, STATE_DELTA, RUN_FINISHED). */
+  async *runAgUi(
+    input: string,
+    options: {
+      idempotencyKey?: string;
+      sandboxId?: string;
+      agent?: { id: string; revision?: number };
+      persona?: string;
+      callbackUrl?: string;
+    } = {},
+  ): AsyncGenerator<AgUiEvent> {
+    const response = await this.client.requestRaw('POST', `/api/v1/sessions/${encodeURIComponent(this.id)}/runs?protocol=ag-ui`, {
+      body: { input, ...options, stream: true, protocol: 'ag-ui' },
+      accept: 'application/vnd.ag-ui+event-stream',
+    });
+    if (!response.body) return;
+    yield* parseSseStream(response.body, (_event, data) => data as AgUiEvent);
   }
 
   async startRun(
@@ -505,6 +534,7 @@ export class Weft {
       agent?: { id: string; revision?: number };
       sandboxId?: string;
       persona?: string;
+      engine?: RuntimeEngineConfig;
       metadata?: Record<string, string>;
     } = {}): Promise<SessionHandle> => {
       const res = await this.requestJson<{ session: RuntimeSessionRecord }>('POST', '/api/v1/sessions', input);
@@ -531,5 +561,16 @@ export class Weft {
       this.requestJson('POST', `/api/v1/runs/${encodeURIComponent(runId)}/approve`, input),
     reply: (runId: string, input: { questionId: string; answer: string | string[] }) =>
       this.requestJson('POST', `/api/v1/runs/${encodeURIComponent(runId)}/reply`, input),
+    resume: (runId: string, input: {
+      interruptId: string;
+      decision?: 'allow' | 'deny';
+      scope?: 'once' | 'session';
+      answer?: string | string[] | Record<string, unknown>;
+    }) => this.requestJson('POST', `/api/v1/runs/${encodeURIComponent(runId)}/resume`, input),
+    pendingInterrupts: async (runId: string): Promise<PendingInterrupt[]> =>
+      (await this.requestJson<{ run: RuntimeRunRecord; pendingInterrupts?: PendingInterrupt[] }>(
+        'GET',
+        `/api/v1/runs/${encodeURIComponent(runId)}`,
+      )).pendingInterrupts ?? [],
   };
 }

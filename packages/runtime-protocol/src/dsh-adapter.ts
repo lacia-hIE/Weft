@@ -94,7 +94,9 @@ export function translateSessionEvent(event: SessionEvent, runId?: string): Runt
 
 /** Translate a live DSH AssistantStreamFrame into a stable message.delta event when applicable. */
 export function translateAssistantFrame(frame: unknown, runId: string): RuntimeEvent | undefined {
-  const record = asRecord(frame);
+  const outer = asRecord(frame);
+  if (!outer) return undefined;
+  const record = outer.type === 'chunk' ? asRecord(outer.chunk) : outer;
   if (!record) return undefined;
   const kind = record.type ?? record.kind;
   if (kind === 'text-delta' || kind === 'text_delta' || kind === 'text') {

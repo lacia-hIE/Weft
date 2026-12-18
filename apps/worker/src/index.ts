@@ -13,13 +13,31 @@ import { handleControlRequest } from './control-http.ts';
 import { handleApiKeysConsoleRequest } from './api-keys-http.ts';
 import { handlePublicApiRequest } from './api-v1.ts';
 import {
+  AgUiRunEncoder,
   DurableCallbackOutbox,
+  InterruptRegistry,
+  WeftRuntimeEventBridge,
+  runtimeEngineConfigSchema,
   summarizeTurnEvents,
   translateAssistantFrame,
   translateSessionEvent,
+  type AcpEngineConfig,
+  type AgUiEvent,
+  type InterruptResolutionInput,
+  type PendingInterrupt,
+  type RuntimeEngineConfig,
   type RuntimeEvent,
   type RuntimeRunRecord,
+  type RuntimeUsage,
 } from '../../../packages/runtime-protocol/src/index.ts';
+import {
+  ProcessServiceAcpTransport,
+  createWorkspaceAcpHost,
+  runAcpTurn,
+  type AcpMcpServerSpec,
+} from '../../../packages/engine-acp/src/index.ts';
+import { PROCESS_PATH } from '../../../packages/workspace/src/process-protocol.ts';
+import type { NativeSessionContext } from '../../../packages/control-plane/src/object.ts';
 import { handleNativeRequest } from './native-http.ts';
 import { TenantDO, EnvironmentDO, controlFor, controlScope,tenantAddress } from '../../../packages/control-plane/src/object.ts';
 import { ConnectionGateway, type GatewayScope } from '../../../packages/connection-gateway/src/index.ts';
@@ -265,6 +283,8 @@ export class SessionDO extends DurableObject<Env> {
   }
   private tail: Promise<void> = Promise.resolve();
   private readonly requests = new Map<string, AbortController>();
+  private readonly interrupts = new InterruptRegistry();
+  private readonly interruptListeners = new Map<string, (interruptId: string, resolution: unknown) => void>();
   private readonly replay = new TurnReplay();
   private nativeHost: NativeSessionHost | undefined;
   private installedPackages: InstalledPackageRuntime | undefined;
@@ -439,6 +459,8 @@ export class SessionDO extends DurableObject<Env> {
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS weft_webhook_bootstrap (id INTEGER PRIMARY KEY CHECK(id=1),seed TEXT NOT NULL)');
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS weft_session_config (id INTEGER PRIMARY KEY CHECK(id=1), workspace_id TEXT, agent_document TEXT, presentation INTEGER NOT NULL DEFAULT 0)');
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS weft_pending_preset (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL)');
+    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS weft_acp_state (id INTEGER PRIMARY KEY CHECK(id=1), acp_session_id TEXT, agent_name TEXT, updated_at TEXT NOT NULL) STRICT');
+    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS weft_acp_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, created_at TEXT NOT NULL, event_json TEXT NOT NULL) STRICT');
     lifecycle.finishBoot();
   }
 
@@ -523,17 +545,50 @@ export class SessionDO extends DurableObject<Env> {
   /** Cancellation must bypass the turn queue, and always targets one exact request. */
   async cancel(input: SessionScope, requestId: string): Promise<boolean> {
     this.assertScope(input);
+    this.interrupts.cancelRun(requestId);
     const controller = this.requests.get(requestId);
     if (!controller) return false;
     controller.abort({ code: 'TURN_CANCELLED', message: 'Turn cancelled by user', status: 409 } satisfies TurnFailure);
     return true;
   }
 
+  /** List currently pending interrupts (approvals / user questions) in this SessionDO. */
+  async runtimePendingInterrupts(input: SessionScope, runId?: string): Promise<Response> {
+    this.assertScope(input);
+    return Response.json({ interrupts: this.interrupts.list(runId) });
+  }
+
+  /** Resolve a pending Cordis waterfall interrupt (`approval/request` or `user-questions/request`). */
+  async runtimeResolveInterrupt(
+    input: SessionScope,
+    runId: string,
+    interruptId: string,
+    resolution: InterruptResolutionInput,
+  ): Promise<Response> {
+    this.assertScope(input);
+    const outcome = this.interrupts.resolve(interruptId, resolution, runId);
+    if (!outcome.ok) {
+      return Response.json(
+        { error: { code: outcome.code, message: outcome.message } },
+        { status: outcome.code === 'NO_PENDING_INTERRUPT' ? 409 : 400 },
+      );
+    }
+    this.interruptListeners.get(runId)?.(interruptId, outcome.resolvedValue);
+    return Response.json({
+      runId,
+      interruptId,
+      kind: outcome.interrupt.kind,
+      resolved: true,
+    });
+  }
+
   private async execute(
     input: SessionScope, text: string, persona: string, requestId: string,
     workspaceId: string | undefined,
     agentBinding?: AgentBinding,
-    hooks: Pick<RuntimeOptions, 'onEvent' | 'onFrame'> = {},
+    hooks: Pick<RuntimeOptions, 'onEvent' | 'onFrame'> & {
+      mountBridge?: (ctx: Context) => void;
+    } = {},
     allowWorkspaceOverride = false,
   ): Promise<TurnResult> {
     const scope = this.assertScope(input);
@@ -574,6 +629,13 @@ export class SessionDO extends DurableObject<Env> {
             hooks.onEvent?.(event, session);
             if (session.id === scope.sessionId) this.replay.event(event);
           }});
+          if (hooks.mountBridge) {
+            const baseMountTools = runtime.options.mountTools;
+            runtime.options.mountTools = async ctx => {
+              hooks.mountBridge!(ctx);
+              await baseMountTools?.(ctx);
+            };
+          }
           if (!stored) this.ctx.storage.sql.exec('INSERT INTO weft_session_config (id,workspace_id,agent_document) VALUES (1,?,?)', attachedWorkspace, profile ? JSON.stringify(profile) : null);
           if (profile) await controlFor(this.env, controlScope(scope.tenantId, scope.environmentId)).trackSession(controlScope(scope.tenantId, scope.environmentId), {
             id: scope.sessionId, title: text.slice(0, 80), agentId: profile.spec.id, revision: profile.revision, workspaceId: attachedWorkspace!, updatedAt: new Date().toISOString(),
@@ -1007,11 +1069,298 @@ export class SessionDO extends DurableObject<Env> {
     this.assertScope(input);
     await this.installedPackages?.stop(z.string().max(214).parse(name));
   }
+  private appendAcpEvent(runId: string, event: RuntimeEvent): number {
+    const now = new Date().toISOString();
+    const row = this.ctx.storage.sql.exec<{ seq: number }>(
+      'INSERT INTO weft_acp_events (run_id, created_at, event_json) VALUES (?, ?, ?) RETURNING seq',
+      runId,
+      now,
+      JSON.stringify(event),
+    ).one();
+    const withSeq = { ...event, seq: row.seq };
+    this.ctx.storage.sql.exec(
+      'UPDATE weft_acp_events SET event_json=? WHERE seq=?',
+      JSON.stringify(withSeq),
+      row.seq,
+    );
+    return row.seq;
+  }
+
+  private readAcpEvents(afterSeq: number, limit: number): { events: RuntimeEvent[]; lastSeq: number } {
+    const rows = this.ctx.storage.sql.exec<{ seq: number; event_json: string }>(
+      'SELECT seq, event_json FROM weft_acp_events WHERE seq > ? ORDER BY seq ASC LIMIT ?',
+      afterSeq,
+      limit,
+    ).toArray();
+    let lastSeq = afterSeq;
+    const events: RuntimeEvent[] = [];
+    for (const row of rows) {
+      lastSeq = Math.max(lastSeq, row.seq);
+      try {
+        const parsed = JSON.parse(row.event_json) as RuntimeEvent;
+        events.push({ ...parsed, seq: row.seq });
+      } catch {
+        /* ignore corrupted event row */
+      }
+    }
+    return { events, lastSeq };
+  }
+
+  private async executeAcpRun(
+    input: SessionScope,
+    runId: string,
+    text: string,
+    persona: string,
+    workspaceId: string | undefined,
+    engine: AcpEngineConfig,
+    hooks: {
+      agUi?: AgUiRunEncoder;
+      onAgUiEvents?: (events: AgUiEvent[]) => void;
+      onWeftEvent?: (event: RuntimeEvent) => void;
+      onInterruptRaised?: (interrupt: PendingInterrupt) => void;
+    } = {},
+  ): Promise<
+    | {
+        ok: true;
+        kind: 'acp';
+        requestId: string;
+        model: { provider: string; model: string };
+        outputText: string;
+        stopReason: string;
+        usage?: RuntimeUsage;
+      }
+    | { ok: false; requestId: string; error: TurnFailure }
+  > {
+    const scope = this.assertScope(input);
+    if (this.requests.has(runId)) {
+      return { ok: false, requestId: runId, error: { code: 'REQUEST_ACTIVE', message: 'Request is already active', status: 409 } };
+    }
+    if (this.requests.size >= 32) {
+      return { ok: false, requestId: runId, error: { code: 'SESSION_BUSY', message: 'Session queue is full', status: 429 } };
+    }
+    const controller = new AbortController();
+    this.requests.set(runId, controller);
+    try {
+      return await this.exclusive(async () => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          controller.signal.throwIfAborted();
+          this.appendAcpEvent(runId, {
+            type: 'message.completed',
+            seq: 0,
+            runId,
+            role: 'user',
+            text,
+          });
+          await this.ctx.storage.sync();
+          const owner = controlScope(scope.tenantId, scope.environmentId);
+          const control = controlFor(this.env, owner);
+          const context = (await (await control.nativeSessionContext(owner)).json()) as NativeSessionContext;
+          if (context.workspaceRuntime.shell === 'worker') {
+            return {
+              ok: false as const,
+              requestId: runId,
+              error: {
+                code: 'ENGINE_UNAVAILABLE',
+                message: 'ACP engine requires a workspace container, but this environment is configured for worker-only shell',
+                status: 501,
+              },
+            };
+          }
+
+          const effectiveWorkspaceId = workspaceId ?? 'default';
+          workspaceIdSchema.parse(effectiveWorkspaceId);
+          const workspaceScope = {
+            tenantId: scope.tenantId,
+            ...(scope.environmentId ? { environmentId: scope.environmentId } : {}),
+            workspaceId: effectiveWorkspaceId,
+          };
+          const workspaceStub = this.env.WORKSPACES.getByName(workspaceAddress(workspaceScope));
+          const container = await workspaceStub.containerState(workspaceScope);
+          if (!container.available) {
+            return {
+              ok: false as const,
+              requestId: runId,
+              error: {
+                code: 'ENGINE_UNAVAILABLE',
+                message: 'This deployment has no workspace container available for ACP engines',
+                status: 501,
+              },
+            };
+          }
+
+          const envVars: Record<string, string> = { ...(engine.env ?? {}) };
+          for (const [varName, secretRef] of Object.entries(engine.envSecretRefs ?? {})) {
+            const resolved = await control.nativeResolveCredential(owner, secretRef);
+            if (!resolved) {
+              return {
+                ok: false as const,
+                requestId: runId,
+                error: {
+                  code: 'SECRET_NOT_FOUND',
+                  message: `Referenced credential "${secretRef}" is not configured`,
+                  status: 400,
+                },
+              };
+            }
+            envVars[varName] = resolved.value;
+          }
+
+          const containerInstance = engine.containerInstance ?? context.workspaceRuntime.containerInstance ?? 'basic';
+          const cwd = engine.cwd ?? '/workspace';
+          const mcpServers: AcpMcpServerSpec[] = context.mcpServers
+            .filter(server => server.enabled)
+            .map(server => ({
+              type: 'http' as const,
+              name: server.name,
+              url: server.url,
+              headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })),
+            }));
+
+          const transport = new ProcessServiceAcpTransport({
+            connectProcess: epoch => workspaceStub.fetch(
+              new Request(`https://workspace.internal${PROCESS_PATH}`, {
+                headers: {
+                  upgrade: 'websocket',
+                  'x-weft-workspace': JSON.stringify(workspaceScope),
+                  'x-weft-process-owner': scope.sessionId,
+                  'x-weft-container-instance': containerInstance,
+                  ...(epoch === undefined ? {} : { 'x-weft-container-epoch': String(epoch) }),
+                },
+              }),
+            ),
+            syncProcesses: epoch => workspaceStub.syncProcesses(workspaceScope, true, epoch),
+            argv: engine.command,
+            cwd,
+            env: envVars,
+          });
+
+          const host = createWorkspaceAcpHost({
+            runId,
+            cwd,
+            interrupts: this.interrupts,
+            permissionPolicy: engine.permissionPolicy,
+            ...(hooks.onInterruptRaised ? { onInterruptRaised: hooks.onInterruptRaised } : {}),
+            workspace: {
+              readText: async path => {
+                const res = await workspaceStub.call(workspaceScope, { type: 'read', path });
+                const body = (await res.json()) as { value?: { content?: string }; error?: string };
+                if (!res.ok || typeof body.value?.content !== 'string') {
+                  throw new Error(body.error ?? `Failed to read ${path}`);
+                }
+                return body.value.content;
+              },
+              writeText: async (path, content) => {
+                const res = await workspaceStub.call(workspaceScope, { type: 'write', path, content });
+                if (!res.ok) {
+                  const body = (await res.json().catch(() => ({}))) as { error?: string };
+                  throw new Error(body.error ?? `Failed to write ${path}`);
+                }
+              },
+              exec: request => workspaceStub.exec(workspaceScope, {
+                id: request.id,
+                command: request.command,
+                cwd: request.cwd,
+                ...(request.env ? { env: request.env } : {}),
+                container: { instance: containerInstance },
+                sandbox: { mode: 'workspace-write', root: '/workspace' },
+              }),
+              killExec: execId => workspaceStub.killExec(workspaceScope, execId),
+            },
+          });
+
+          const previousState = this.ctx.storage.sql.exec<{ acp_session_id: string | null }>(
+            'SELECT acp_session_id FROM weft_acp_state WHERE id=1',
+          ).toArray()[0];
+          const resumeSessionId = previousState?.acp_session_id ?? undefined;
+
+          const timeoutMs = engine.timeoutMs ?? 10 * 60 * 1000;
+          timer = setTimeout(() => {
+            controller.abort({ code: 'TURN_TIMEOUT', message: 'ACP turn deadline exceeded', status: 504 } satisfies TurnFailure);
+          }, timeoutMs);
+
+          const acpResult = await runAcpTurn({
+            runId,
+            transport,
+            host,
+            cwd,
+            prompt: text,
+            mcpServers,
+            ...(persona ? { systemPrompt: persona } : {}),
+            ...(resumeSessionId ? { resumeSessionId } : {}),
+            signal: controller.signal,
+            timeoutMs,
+            ...(hooks.agUi ? { agUi: hooks.agUi } : {}),
+            ...(hooks.onAgUiEvents ? { onAgUiEvents: hooks.onAgUiEvents } : {}),
+            ...(hooks.onWeftEvent ? { onWeftEvent: hooks.onWeftEvent } : {}),
+            onRecordEvent: event => {
+              this.appendAcpEvent(runId, event);
+            },
+          });
+
+          const modelName = acpResult.agentInfo?.name ?? engine.command[0] ?? 'acp';
+          this.ctx.storage.sql.exec(
+            'INSERT INTO weft_acp_state (id, acp_session_id, agent_name, updated_at) VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET acp_session_id=excluded.acp_session_id, agent_name=excluded.agent_name, updated_at=excluded.updated_at',
+            acpResult.acpSessionId,
+            modelName,
+            new Date().toISOString(),
+          );
+          await this.ctx.storage.sync();
+
+          return {
+            ok: true as const,
+            kind: 'acp' as const,
+            requestId: runId,
+            model: { provider: 'acp', model: modelName },
+            outputText: acpResult.outputText,
+            stopReason: acpResult.stopReason,
+            ...(acpResult.usage ? { usage: acpResult.usage } : {}),
+          };
+        } catch (error) {
+          if (controller.signal.aborted) {
+            const reason = controller.signal.reason as Partial<TurnFailure> | undefined;
+            return {
+              ok: false as const,
+              requestId: runId,
+              error: reason && typeof reason.code === 'string' && typeof reason.message === 'string'
+                ? { code: reason.code, message: reason.message, status: reason.status ?? 409 }
+                : { code: 'TURN_CANCELLED', message: 'Turn cancelled by user', status: 409 },
+            };
+          }
+          return {
+            ok: false as const,
+            requestId: runId,
+            error: {
+              code: 'ACP_ENGINE_ERROR',
+              message: error instanceof Error ? error.message : String(error),
+              status: 500,
+            },
+          };
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      });
+    } finally {
+      this.requests.delete(runId);
+    }
+  }
+
   private async finalizeRuntimeRun(
     scope: SessionScope,
     runId: string,
-    result: TurnResult,
+    result:
+      | TurnResult
+      | {
+          ok: true;
+          kind: 'acp';
+          requestId: string;
+          model: { provider: string; model: string };
+          outputText: string;
+          stopReason: string;
+          usage?: RuntimeUsage;
+        },
     callbackUrl?: string,
+    persistAcpTerminal = false,
   ): Promise<{ terminalEvent: RuntimeEvent; updated?: RuntimeRunRecord }> {
     const owner = controlScope(scope.tenantId, scope.environmentId);
     const environment = controlFor(this.env, owner);
@@ -1020,7 +1369,13 @@ export class SessionDO extends DurableObject<Env> {
     let terminalEvent: RuntimeEvent;
 
     if (result.ok) {
-      const summary = summarizeTurnEvents(result.events);
+      const summary = 'kind' in result
+        ? {
+            stopReason: result.stopReason,
+            outputText: result.outputText,
+            ...(result.usage ? { usage: result.usage } : {}),
+          }
+        : summarizeTurnEvents(result.events);
       const cancelled = summary.stopReason === 'cancelled';
       patch = {
         status: cancelled ? 'cancelled' : 'completed',
@@ -1055,6 +1410,11 @@ export class SessionDO extends DurableObject<Env> {
         message: result.error.message,
         retryable: result.error.status >= 500 || result.error.status === 429,
       };
+    }
+
+    if (persistAcpTerminal) {
+      this.appendAcpEvent(runId, terminalEvent);
+      await this.ctx.storage.sync();
     }
 
     const updated = await environment.runtimeRunUpdate(owner, runId, patch).catch(() => undefined);
@@ -1099,28 +1459,78 @@ export class SessionDO extends DurableObject<Env> {
     runId: string;
     text: string;
     persona: string;
+    engine?: RuntimeEngineConfig;
     workspaceId?: string;
     agent?: AgentBinding;
     callbackUrl?: string;
   }): Promise<void> {
     const scope = this.assertScope(input.scope);
-    const operation = this.execute(
-      scope,
-      input.text,
-      input.persona,
-      input.runId,
-      input.workspaceId,
-      input.agent,
-      {},
-      true,
-    ).then(result => this.finalizeRuntimeRun(scope, input.runId, result, input.callbackUrl));
+    const notifyInterruptCallback = (interrupt: PendingInterrupt) => {
+      if (!input.callbackUrl) return;
+      const owner = controlScope(scope.tenantId, scope.environmentId);
+      this.ctx.waitUntil(
+        controlFor(this.env, owner)
+          .capabilitySigningKey(owner)
+          .then(async signingSecret => {
+            const outbox = new DurableCallbackOutbox(this.ctx.storage);
+            outbox.enqueue({
+              id: `cb_int_${interrupt.id}`,
+              url: input.callbackUrl!,
+              signingSecret,
+              payload: {
+                event: interrupt.kind === 'approval' ? 'approval.required' : 'question.asked',
+                runId: input.runId,
+                sessionId: scope.sessionId,
+                environmentId: scope.environmentId ?? 'default',
+                timestamp: interrupt.createdAt,
+                data: interrupt,
+              },
+            });
+            await this.ctx.storage.sync();
+            await outbox.drainDue();
+          })
+          .catch(() => {}),
+      );
+    };
+
+    const operation = input.engine?.type === 'acp'
+      ? this.executeAcpRun(
+          scope,
+          input.runId,
+          input.text,
+          input.persona,
+          input.workspaceId,
+          input.engine,
+          { onInterruptRaised: notifyInterruptCallback },
+        ).then(result => this.finalizeRuntimeRun(scope, input.runId, result, input.callbackUrl, true))
+      : this.execute(
+          scope,
+          input.text,
+          input.persona,
+          input.runId,
+          input.workspaceId,
+          input.agent,
+          {
+            mountBridge: ctx => {
+              void ctx.plugin(WeftRuntimeEventBridge, {
+                runId: input.runId,
+                interrupts: this.interrupts,
+                onInterruptRaised: notifyInterruptCallback,
+              });
+            },
+          },
+          true,
+        ).then(result => this.finalizeRuntimeRun(scope, input.runId, result, input.callbackUrl));
     this.ctx.waitUntil(operation);
   }
 
-  /** Read persisted SessionEvents translated to stable RuntimeEvent v1 entries. */
+  /** Read persisted SessionEvents (DSH or ACP) translated to stable RuntimeEvent v1 entries. */
   async runtimeEvents(input: SessionScope, afterSeq = -1, limit = 200): Promise<Response> {
-    const events = await this.events(input);
-    if (!events) return Response.json({ events: [], lastSeq: -1 });
+    const scope = this.assertScope(input);
+    const events = await this.events(scope);
+    if (!events || events.length === 0) {
+      return Response.json(this.readAcpEvents(afterSeq, limit));
+    }
     const translated: RuntimeEvent[] = [];
     let lastSeq = afterSeq;
     for (const event of events) {
@@ -1394,17 +1804,21 @@ export class SessionDO extends DurableObject<Env> {
         runId: id,
         text: z.string().min(1).max(32_768),
         persona: z.string().max(4000),
+        engine: runtimeEngineConfigSchema.optional(),
         workspaceId: workspaceIdSchema.optional(),
         agent: agentBindingSchema.optional(),
+        protocol: z.enum(['weft-v1', 'ag-ui']).default('weft-v1'),
         callbackUrl: z.string().url().max(2048).optional(),
       }).strict().parse(await request.json());
       const scope = this.assertScope(payload.scope);
+      const isAgUi = payload.protocol === 'ag-ui';
+      const agUi = isAgUi ? new AgUiRunEncoder(scope.sessionId, payload.runId) : undefined;
       let cancelled = false;
       let heartbeat: ReturnType<typeof setInterval> | undefined;
       const encoder = new TextEncoder();
       const body = new ReadableStream<Uint8Array>({
         start: controller => {
-          const publish = (event: RuntimeEvent) => {
+          const enqueueFrame = (eventName: string, data: unknown, seq?: number) => {
             if (cancelled) return;
             if ((controller.desiredSize ?? 0) < -1_048_576) {
               cancelled = true;
@@ -1412,42 +1826,118 @@ export class SessionDO extends DurableObject<Env> {
               controller.error(new Error('Stream consumer is too slow'));
               return;
             }
-            const idLine = event.seq === undefined ? '' : `id: ${event.seq}\n`;
-            controller.enqueue(encoder.encode(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n${idLine}\n`));
+            const idLine = seq === undefined ? '' : `id: ${seq}\n`;
+            controller.enqueue(encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n${idLine}\n`));
           };
-          publish({
-            type: 'run.started',
-            runId: payload.runId,
-            sessionId: scope.sessionId,
-            timestamp: new Date().toISOString(),
-          });
+          const publishWeft = (event: RuntimeEvent) => enqueueFrame(event.type, event, event.seq);
+          const publishAgUi = (events: AgUiEvent[], seq?: number) => {
+            for (const event of events) enqueueFrame(event.type, event, seq);
+          };
+          const handleInterruptRaised = (interrupt: PendingInterrupt) => {
+            if (agUi) {
+              publishAgUi(agUi.onInterruptRaised(interrupt));
+            } else if (interrupt.kind === 'approval') {
+              publishWeft({
+                type: 'approval.required',
+                runId: payload.runId,
+                approvalId: interrupt.id,
+                action: interrupt.event,
+                summary: interrupt.summary,
+                details: interrupt.payload,
+              });
+            } else {
+              publishWeft({
+                type: 'question.asked',
+                runId: payload.runId,
+                questionId: interrupt.id,
+                prompt: interrupt.summary,
+              });
+            }
+          };
+
+          if (agUi) {
+            publishAgUi(agUi.start());
+            this.interruptListeners.set(payload.runId, (interruptId, resolution) => {
+              publishAgUi(agUi.onInterruptResolved(interruptId, resolution));
+            });
+          } else {
+            publishWeft({
+              type: 'run.started',
+              runId: payload.runId,
+              sessionId: scope.sessionId,
+              timestamp: new Date().toISOString(),
+            });
+          }
+
           heartbeat = setInterval(() => {
             if (!cancelled) controller.enqueue(encoder.encode(`: ping ${payload.runId}\n\n`));
           }, 5000);
-          const operation = this.execute(
-            scope,
-            payload.text,
-            payload.persona,
-            payload.runId,
-            payload.workspaceId,
-            payload.agent,
-            {
-              onEvent: (event, session) => {
-                if (session.id !== scope.sessionId) return;
-                for (const item of translateSessionEvent(event, payload.runId)) {
-                  publish(item);
-                }
-              },
-              onFrame: frame => {
-                const delta = translateAssistantFrame(frame, payload.runId);
-                if (delta) publish(delta);
-              },
-            },
-            true,
-          ).then(async result => {
-            const { terminalEvent } = await this.finalizeRuntimeRun(scope, payload.runId, result, payload.callbackUrl);
-            publish(terminalEvent);
+
+          const runPromise = payload.engine?.type === 'acp'
+            ? this.executeAcpRun(
+                scope,
+                payload.runId,
+                payload.text,
+                payload.persona,
+                payload.workspaceId,
+                payload.engine,
+                {
+                  ...(agUi ? { agUi, onAgUiEvents: events => publishAgUi(events) } : { onWeftEvent: publishWeft }),
+                  onInterruptRaised: handleInterruptRaised,
+                },
+              )
+            : this.execute(
+                scope,
+                payload.text,
+                payload.persona,
+                payload.runId,
+                payload.workspaceId,
+                payload.agent,
+                {
+                  mountBridge: ctx => {
+                    void ctx.plugin(WeftRuntimeEventBridge, {
+                      runId: payload.runId,
+                      interrupts: this.interrupts,
+                      onInterruptRaised: handleInterruptRaised,
+                      onStateChange: (name, args) => {
+                        if (agUi) publishAgUi(agUi.onCustomEvent(`weft.${name}`, args));
+                      },
+                    });
+                  },
+                  onEvent: (event, session) => {
+                    if (session.id !== scope.sessionId) return;
+                    if (agUi) {
+                      publishAgUi(agUi.onSessionEvent(event), event.seq);
+                    } else {
+                      for (const item of translateSessionEvent(event, payload.runId)) {
+                        publishWeft(item);
+                      }
+                    }
+                  },
+                  onFrame: frame => {
+                    if (agUi) {
+                      publishAgUi(agUi.onAssistantFrame(frame));
+                    } else {
+                      const delta = translateAssistantFrame(frame, payload.runId);
+                      if (delta) publishWeft(delta);
+                    }
+                  },
+                },
+                true,
+              );
+
+          const operation = runPromise.then(async result => {
+            const { terminalEvent } = await this.finalizeRuntimeRun(
+              scope,
+              payload.runId,
+              result,
+              payload.callbackUrl,
+              payload.engine?.type === 'acp',
+            );
+            if (agUi) publishAgUi(agUi.finish(terminalEvent));
+            else publishWeft(terminalEvent);
           }).finally(() => {
+            this.interruptListeners.delete(payload.runId);
             clearInterval(heartbeat);
             if (!cancelled) controller.close();
           });
@@ -1455,6 +1945,7 @@ export class SessionDO extends DurableObject<Env> {
         },
         cancel: () => {
           cancelled = true;
+          this.interruptListeners.delete(payload.runId);
           clearInterval(heartbeat);
           void this.cancel(scope, payload.runId);
         },
@@ -1465,6 +1956,7 @@ export class SessionDO extends DurableObject<Env> {
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
           'x-weft-run-id': payload.runId,
+          'x-weft-protocol': payload.protocol,
         },
       });
     }

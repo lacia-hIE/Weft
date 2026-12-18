@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createRuntime, tenantId, url } from './helpers/miniflare.ts';
+import { Weft, WeftApiError, type AgUiEvent } from '../packages/sdk/src/index.ts';
+import { AgUiRunEncoder } from '../packages/runtime-protocol/src/ag-ui.ts';
+import { InterruptRegistry, type PendingInterrupt } from '../packages/runtime-protocol/src/interrupts.ts';
+
+async function createTestApiKey(
+  runtime: ReturnType<typeof createRuntime>,
+  scopes: string[],
+): Promise<string> {
+  const res = await runtime.dispatchFetch(url('alpha', `/v1/tenants/${tenantId('alpha')}/api-keys`), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'agui-test-key', scopes }),
+  });
+  assert.equal(res.status, 201, await res.clone().text());
+  return ((await res.json()) as { token: string }).token;
+}
+
+function sdkFor(runtime: ReturnType<typeof createRuntime>, apiKey: string): Weft {
+  return new Weft({
+    baseUrl: 'http://anonymous.local',
+    apiKey,
+    fetch: (input, init) => runtime.dispatchFetch(input, init as never) as never,
+  });
+}
+
+test('AG-UI v1 streaming emits RUN_STARTED, STATE_SNAPSHOT/DELTA, REASONING_*, TOOL_CALL_*, TEXT_MESSAGE_* and RUN_FINISHED via unmodified DSH', async () => {
+  const runtime = createRuntime();
+  try {
+    const apiKey = await createTestApiKey(runtime, [
+      'sessions:read',
+      'sessions:write',
+      'sessions:run',
+      'sessions:approve',
+    ]);
+    const weft = sdkFor(runtime, apiKey);
+    const session = await weft.sessions.create({ title: 'AG-UI test' });
+
+    // Trigger ScriptedAdapter's reasoning + tool-call + text response path!
+    const events: AgUiEvent[] = [];
+    for await (const ev of session.runAgUi('WEFT_REASONING_SIGNATURE_FIXTURE')) {
+      events.push(ev);
+    }
+
+    const types = events.map(e => e.type);
+    assert.equal(types[0], 'RUN_STARTED');
+    assert.equal(types[1], 'STATE_SNAPSHOT');
+    assert.ok(types.includes('STEP_STARTED'), `expected STEP_STARTED in ${JSON.stringify(types)}`);
+    assert.ok(types.includes('STEP_FINISHED'), `expected STEP_FINISHED in ${JSON.stringify(types)}`);
+    assert.ok(types.includes('REASONING_START'), `expected REASONING_START in ${JSON.stringify(types)}`);
+    assert.ok(types.includes('REASONING_MESSAGE_CONTENT'), `expected REASONING_MESSAGE_CONTENT in ${JSON.stringify(types)}`);
+    assert.ok(types.includes('REASONING_END'), `expected REASONING_END in ${JSON.stringify(types)}`);
+    assert.ok(types.includes('TOOL_CALL_START'), `expected TOOL_CALL_START in ${JSON.stringify(types)}`);
+    assert.ok(types.includes('TOOL_CALL_END'), `expected TOOL_CALL_END in ${JSON.stringify(types)}`);
+    assert.ok(types.includes('TOOL_CALL_RESULT'), `expected TOOL_CALL_RESULT in ${JSON.stringify(types)}`);
+    assert.ok(types.includes('TEXT_MESSAGE_START'), `expected TEXT_MESSAGE_START in ${JSON.stringify(types)}`);
+    assert.ok(types.includes('TEXT_MESSAGE_CONTENT'), `expected TEXT_MESSAGE_CONTENT in ${JSON.stringify(types)}`);
+    assert.ok(types.includes('TEXT_MESSAGE_END'), `expected TEXT_MESSAGE_END in ${JSON.stringify(types)}`);
+    assert.ok(types.includes('STATE_DELTA'), `expected STATE_DELTA in ${JSON.stringify(types)}`);
+
+    const finished = events.at(-1);
+    assert.ok(finished && finished.type === 'RUN_FINISHED', `expected RUN_FINISHED at end, got ${JSON.stringify(finished)}`);
+    assert.equal(finished.outcome, 'success');
+    const result = finished.result as { outputText?: string };
+    assert.equal(result.outputText, `Tenant: ${tenantId('alpha')}`);
+
+    // Verify assembled text content matches outputText.
+    const textContent = events
+      .filter((e): e is Extract<AgUiEvent, { type: 'TEXT_MESSAGE_CONTENT' }> => e.type === 'TEXT_MESSAGE_CONTENT')
+      .map(e => e.delta)
+      .join('');
+    assert.equal(textContent, `Tenant: ${tenantId('alpha')}`);
+
+    // Resuming a non-existent interrupt on a finished run returns 409 NO_PENDING_INTERRUPT.
+    const runId = (events[0] as Extract<AgUiEvent, { type: 'RUN_STARTED' }>).runId;
+    assert.deepEqual(await weft.runs.pendingInterrupts(runId), []);
+    await assert.rejects(
+      () => weft.runs.resume(runId, { interruptId: 'missing-int', decision: 'allow' }),
+      (error: unknown) => error instanceof WeftApiError && error.status === 409 && error.code === 'NO_PENDING_INTERRUPT',
+    );
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('InterruptRegistry and AgUiRunEncoder coordinate approvals, questions, JSON Patch state deltas and cancellation', async () => {
+  const interrupts = new InterruptRegistry();
+  const raised: PendingInterrupt[] = [];
+  const agUi = new AgUiRunEncoder('ses_unit', 'run_unit');
+  const agUiLog: AgUiEvent[] = [...agUi.start()];
+
+  // 1. Approval interrupt -> allow once
+  const approvalPromise = interrupts.wait(
+    {
+      id: 'int_approval_1',
+      runId: 'run_unit',
+      kind: 'approval',
+      event: 'approval/request',
+      summary: 'Delete temporary directory',
+      payload: { command: 'rm -rf /workspace/tmp' },
+    },
+    undefined,
+    item => {
+      raised.push(item);
+      agUiLog.push(...agUi.onInterruptRaised(item));
+    },
+  );
+
+  assert.equal(raised.length, 1);
+  assert.equal(interrupts.list('run_unit').length, 1);
+  assert.ok(agUiLog.some(e => e.type === 'CUSTOM' && e.name === 'weft.interrupt.required'));
+  assert.ok(agUiLog.some(e => e.type === 'STATE_DELTA' && e.delta.some(op => op.path === '/status' && op.value === 'interrupted')));
+
+  const resolved1 = interrupts.resolve('int_approval_1', { decision: 'allow', scope: 'once' }, 'run_unit');
+  assert.equal(resolved1.ok, true);
+  if (resolved1.ok) agUiLog.push(...agUi.onInterruptResolved('int_approval_1', resolved1.resolvedValue));
+  assert.equal(await approvalPromise, 'allowed-once');
+  assert.equal(interrupts.list('run_unit').length, 0);
+
+  // 2. Question interrupt -> structured answer
+  const questionPromise = interrupts.wait(
+    {
+      id: 'int_q_1',
+      runId: 'run_unit',
+      kind: 'question',
+      event: 'user-questions/request',
+      summary: 'Which environment should I deploy to?',
+      payload: { questions: [{ question: 'Which environment should I deploy to?' }] },
+    },
+    undefined,
+    item => {
+      raised.push(item);
+      agUiLog.push(...agUi.onInterruptRaised(item));
+    },
+  );
+
+  const badRes = interrupts.resolve('int_q_1', { decision: 'allow' }, 'run_unit');
+  assert.equal(badRes.ok, false);
+  const resolved2 = interrupts.resolve('int_q_1', { answer: 'staging' }, 'run_unit');
+  assert.equal(resolved2.ok, true);
+  if (resolved2.ok) agUiLog.push(...agUi.onInterruptResolved('int_q_1', resolved2.resolvedValue));
+  assert.equal(await questionPromise, 'staging');
+  assert.ok(agUiLog.some(e => e.type === 'CUSTOM' && e.name === 'weft.interrupt.resolved'));
+
+  // 3. Run cancellation rejects pending interrupts cleanly
+  const abortPromise = interrupts.wait({
+    id: 'int_cancel_1',
+    runId: 'run_unit',
+    kind: 'approval',
+    event: 'approval/request',
+    summary: 'Pending before cancel',
+    payload: {},
+  });
+  interrupts.cancelRun('run_unit');
+  await assert.rejects(() => abortPromise, /cancelled/i);
+});

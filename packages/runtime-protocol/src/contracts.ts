@@ -1,5 +1,13 @@
 import { z } from 'zod';
 import { id as resourceIdSchema } from '../../control-plane/src/contracts.ts';
+import {
+  acpEngineConfigSchema,
+  runtimeEngineConfigSchema,
+  type AcpEngineConfig,
+  type RuntimeEngineConfig,
+} from '../../engine-acp/src/contracts.ts';
+
+export { acpEngineConfigSchema, runtimeEngineConfigSchema, type AcpEngineConfig, type RuntimeEngineConfig };
 
 export const runtimeMetadataSchema = z
   .record(z.string().min(1).max(64), z.string().max(256))
@@ -14,6 +22,7 @@ export const createSessionSchema = z.object({
   }).strict().optional(),
   sandboxId: resourceIdSchema.optional(),
   persona: z.string().max(4000).optional(),
+  engine: runtimeEngineConfigSchema.optional(),
   metadata: runtimeMetadataSchema.optional(),
 }).strict();
 export type CreateSessionInput = z.infer<typeof createSessionSchema>;
@@ -28,6 +37,7 @@ export const createRunSchema = z.object({
   }).strict().optional(),
   persona: z.string().max(4000).optional(),
   stream: z.boolean().default(false),
+  protocol: z.enum(['weft-v1', 'ag-ui']).default('weft-v1'),
   callbackUrl: z.string().url().max(2048).optional(),
 }).strict();
 export type CreateRunInput = z.infer<typeof createRunSchema>;
@@ -53,6 +63,7 @@ export interface RuntimeSessionRecord {
   agent?: { id: string; revision?: number };
   sandboxId?: string;
   persona?: string;
+  engine?: RuntimeEngineConfig;
   createdAt: string;
   updatedAt: string;
   metadata?: Record<string, string>;
