@@ -1,5 +1,6 @@
 export {
   runtimeMetadataSchema,
+  sessionVisibilitySchema,
   acpEngineConfigSchema,
   runtimeEngineConfigSchema,
   createSessionSchema,
@@ -8,6 +9,7 @@ export {
   replyRunSchema,
   generateSessionId,
   generateRunId,
+  type SessionVisibility,
   type AcpEngineConfig,
   type RuntimeEngineConfig,
   type CreateSessionInput,

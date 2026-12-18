@@ -156,3 +156,90 @@ test('InterruptRegistry and AgUiRunEncoder coordinate approvals, questions, JSON
   interrupts.cancelRun('run_unit');
   await assert.rejects(() => abortPromise, /cancelled/i);
 });
+
+test('SDK sessions with visibility="workbench" and custom cwd appear in the Web workbench sidebar and stream AG-UI v1', async () => {
+  const runtime = createRuntime();
+  try {
+    const apiKey = await createTestApiKey(runtime, [
+      'sessions:read',
+      'sessions:write',
+      'sessions:run',
+    ]);
+    const weft = sdkFor(runtime, apiKey);
+
+    // Reject path traversal cwd and ACP + workbench combination
+    await assert.rejects(
+      () => weft.sessions.create({ cwd: '../../etc', visibility: 'workbench' }),
+      (error: unknown) => error instanceof WeftApiError && error.status === 400 && error.code === 'INVALID_REQUEST',
+    );
+    await assert.rejects(
+      () => weft.sessions.create({
+        visibility: 'workbench',
+        engine: { type: 'acp', command: ['echo'], permissionPolicy: 'ask' },
+      }),
+      (error: unknown) => error instanceof WeftApiError && error.status === 400 && error.code === 'INVALID_REQUEST',
+    );
+
+    const session = await weft.sessions.create({
+      title: 'Workbench API Session',
+      cwd: '/workspace/my-project',
+      visibility: 'workbench',
+    });
+    assert.equal(session.record.visibility, 'workbench');
+    assert.equal(session.record.cwd, '/workspace/my-project');
+    assert.equal(session.record.sandboxId, 'default');
+
+    // Verify the session immediately appears in the Web Workbench native session list!
+    const listRes = await runtime.dispatchFetch(
+      url('alpha', `/v1/tenants/${tenantId('alpha')}/native/api/session/list`),
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'client-request',
+          rpcId: crypto.randomUUID(),
+          method: 'session/list',
+          payload: { args: { _request: {} } },
+        }),
+      },
+    );
+    assert.equal(listRes.status, 200, await listRes.clone().text());
+    const listBody = (await listRes.json()) as {
+      result?: {
+        ok?: boolean;
+        value?: {
+          items?: Array<{
+            sessionId: string;
+            cwd?: string;
+            projections?: { values?: { title?: string; workingDirectory?: string } };
+          }>;
+        };
+      };
+    };
+    const nativeItem = listBody.result?.value?.items?.find(item => item.sessionId === session.id);
+    assert.ok(nativeItem, `expected session ${session.id} in native workbench list: ${JSON.stringify(listBody)}`);
+    assert.equal(nativeItem.cwd, '/workspace/my-project');
+    assert.equal(nativeItem.projections?.values?.workingDirectory, '/workspace/my-project');
+    assert.equal(nativeItem.projections?.values?.title, 'Workbench API Session');
+
+    // Run a turn over AG-UI v1 against the workbench session
+    const events: AgUiEvent[] = [];
+    for await (const ev of session.runAgUi('WEFT_REASONING_SIGNATURE_FIXTURE')) {
+      events.push(ev);
+    }
+    const types = events.map(e => e.type);
+    assert.equal(types[0], 'RUN_STARTED');
+    assert.ok(types.includes('TEXT_MESSAGE_CONTENT'), `expected TEXT_MESSAGE_CONTENT in ${JSON.stringify(types)}`);
+    const finished = events.at(-1);
+    assert.ok(finished && finished.type === 'RUN_FINISHED' && finished.outcome === 'success');
+    const result = finished.result as { outputText?: string };
+    assert.equal(result.outputText, `Tenant: ${tenantId('alpha')}`);
+
+    const runId = (events[0] as Extract<AgUiEvent, { type: 'RUN_STARTED' }>).runId;
+    const run = await weft.runs.get(runId);
+    assert.equal(run.status, 'completed');
+    assert.equal(run.outputText, `Tenant: ${tenantId('alpha')}`);
+  } finally {
+    await runtime.dispose();
+  }
+});

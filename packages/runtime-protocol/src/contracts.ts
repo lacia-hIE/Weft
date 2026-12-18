@@ -13,6 +13,9 @@ export const runtimeMetadataSchema = z
   .record(z.string().min(1).max(64), z.string().max(256))
   .refine(record => Object.keys(record).length <= 16, 'At most 16 metadata entries are allowed');
 
+export const sessionVisibilitySchema = z.enum(['headless', 'workbench']);
+export type SessionVisibility = z.infer<typeof sessionVisibilitySchema>;
+
 export const createSessionSchema = z.object({
   id: resourceIdSchema.optional(),
   title: z.string().trim().min(1).max(160).optional(),
@@ -21,6 +24,8 @@ export const createSessionSchema = z.object({
     revision: z.number().int().positive().optional(),
   }).strict().optional(),
   sandboxId: resourceIdSchema.optional(),
+  cwd: z.string().trim().min(1).max(2048).optional(),
+  visibility: sessionVisibilitySchema.default('headless'),
   persona: z.string().max(4000).optional(),
   engine: runtimeEngineConfigSchema.optional(),
   metadata: runtimeMetadataSchema.optional(),
@@ -67,6 +72,8 @@ export interface RuntimeSessionRecord {
   title?: string;
   agent?: { id: string; revision?: number };
   sandboxId?: string;
+  cwd?: string;
+  visibility?: SessionVisibility;
   persona?: string;
   engine?: RuntimeEngineConfig;
   createdAt: string;

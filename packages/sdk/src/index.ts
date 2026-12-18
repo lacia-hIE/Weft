@@ -11,6 +11,7 @@ import type {
   RuntimeEvent,
   RuntimeRunRecord,
   RuntimeSessionRecord,
+  SessionVisibility,
 } from '../../runtime-protocol/src/contracts.ts';
 import type { AgUiEvent, EventProtocol, JsonPatchOp } from '../../runtime-protocol/src/ag-ui.ts';
 import type { PendingInterrupt } from '../../runtime-protocol/src/interrupts.ts';
@@ -85,6 +86,7 @@ export type {
   RuntimeEvent,
   RuntimeRunRecord,
   RuntimeSessionRecord,
+  SessionVisibility,
   AgUiEvent,
   EventProtocol,
   JsonPatchOp,
@@ -689,6 +691,8 @@ export class Weft {
       title?: string;
       agent?: { id: string; revision?: number };
       sandboxId?: string;
+      cwd?: string;
+      visibility?: SessionVisibility;
       persona?: string;
       engine?: RuntimeEngineConfig;
       metadata?: Record<string, string>;

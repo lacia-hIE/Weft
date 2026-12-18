@@ -18,6 +18,7 @@ import {
   InterruptRegistry,
   WeftRuntimeEventBridge,
   runtimeEngineConfigSchema,
+  sessionVisibilitySchema,
   summarizeTurnEvents,
   translateAssistantFrame,
   translateSessionEvent,
@@ -29,6 +30,7 @@ import {
   type RuntimeEvent,
   type RuntimeRunRecord,
   type RuntimeUsage,
+  type SessionVisibility,
 } from '../../../packages/runtime-protocol/src/index.ts';
 import {
   ProcessServiceAcpTransport,
@@ -75,7 +77,7 @@ import type {Installation, Artifact} from '../../../packages/package-install/src
 import {InstalledPackageRuntime} from '../../../packages/package-install/src/runtime.ts';
 import { z } from 'zod';
 import { Context } from '@deepseek-ai/cordis';
-import { createUserMessage, boundContextSummary } from '@deepseek-ai/dsh-llm';
+import { createUserMessage, boundContextSummary, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import type {} from '@deepseek-ai/dsh-cordis-host-runner';
 import { SessionId, SessionSeq, buildForkSeed, type SessionEvent } from '@deepseek-ai/dsh-session';
 import {readSessionReferenceMetadata} from '../../../packages/native-query/src/reference-metadata.ts';
@@ -286,6 +288,10 @@ export class SessionDO extends DurableObject<Env> {
   private readonly requests = new Map<string, AbortController>();
   private readonly interrupts = new InterruptRegistry();
   private readonly interruptListeners = new Map<string, (interruptId: string, resolution: unknown) => void>();
+  private readonly nativeTurnObservers = new Set<{
+    onEvent?: RuntimeOptions['onEvent'];
+    onFrame?: RuntimeOptions['onFrame'];
+  }>();
   private readonly replay = new TurnReplay();
   private nativeHost: NativeSessionHost | undefined;
   private installedPackages: InstalledPackageRuntime | undefined;
@@ -308,6 +314,7 @@ export class SessionDO extends DurableObject<Env> {
       void pluginsReady.promise.catch(() => {});
       const host = await NativeSessionHost.open({...runtime.options, onEvent: (event, session) => {
         runtime.options.onEvent?.(event, session);
+        for (const observer of this.nativeTurnObservers) observer.onEvent?.(event, session);
         // Titles can commit after the turn (the first-prompt LLM title row); list summaries follow them.
         if (event.type === 'session/title') this.ctx.waitUntil(this.publishNativeSummary(scope).catch(() => { /* The next turn or rename republishes. */ }));
         // Subagent turns belong to their parent's turn; watchers hear about root turns only.
@@ -318,6 +325,9 @@ export class SessionDO extends DurableObject<Env> {
             || event.type === 'user/message' && event.data.source.kind === 'user-question-reply')
             this.ctx.waitUntil(this.notifyQuestionChanged(scope).catch(()=>{}));
         }
+      }, onFrame: (frame, agent) => {
+        runtime.options.onFrame?.(frame, agent);
+        for (const observer of this.nativeTurnObservers) observer.onFrame?.(frame, agent);
       }, beforeAssembly: async (targetProvider?: string) => {
         await pluginsReady.promise; await runtime.options.beforeAssembly?.(targetProvider);
         if (targetProvider !== undefined) return;
@@ -583,6 +593,77 @@ export class SessionDO extends DurableObject<Env> {
     });
   }
 
+  private async executeWorkbenchRun(
+    input: SessionScope,
+    text: string,
+    requestId: string,
+    hooks: Pick<RuntimeOptions, 'onEvent' | 'onFrame'> = {},
+    modelOverride?: RunModelOverride,
+  ): Promise<TurnResult> {
+    const scope = this.assertScope(input);
+    if (this.requests.has(requestId)) return { ok: false, requestId, error: { code: 'REQUEST_ACTIVE', message: 'Request is already active', status: 409 } };
+    if (this.requests.size >= 32) return { ok: false, requestId, error: { code: 'SESSION_BUSY', message: 'Session queue is full', status: 429 } };
+    const controller = new AbortController();
+    this.requests.set(requestId, controller);
+    try {
+      const host = await this.getNativeHost(scope);
+      return await this.exclusive(async (): Promise<TurnResult> => {
+        const observer = {
+          ...(hooks.onEvent ? { onEvent: hooks.onEvent } : {}),
+          ...(hooks.onFrame ? { onFrame: hooks.onFrame } : {}),
+        };
+        const onAbort = () => { host.cancel(); };
+        controller.signal.addEventListener('abort', onAbort, { once: true });
+        this.nativeTurnObservers.add(observer);
+        try {
+          controller.signal.throwIfAborted();
+          if (modelOverride) {
+            const provider = modelOverride.provider === 'deepseek' ? 'deepseek-official' : modelOverride.provider;
+            await selectLiveHarnessModel(host.ctx, host.agent, {
+              provider,
+              model: modelOverride.model,
+              ...(modelOverride.reasoningEffort ? { reasoningEffort: ReasoningEffortId(modelOverride.reasoningEffort) } : {}),
+            });
+          }
+          const startSeq = host.agent.session.seq - 1;
+          const { request: promptRequest } = sessionRemote.methods['session/prompt']
+            .input({ strict: true })
+            .create()
+            .parse({
+              request: {
+                sessionId: scope.sessionId,
+                requestId,
+                content: [{ type: 'text', text }],
+                mode: 'queue',
+              },
+            });
+          await host.prompt(promptRequest);
+          await host.whenIdle();
+          await this.ctx.storage.sync();
+          const committed = host.agent.session.snapshotEvents().filter(event => event.seq > startSeq);
+          const selected = currentModelSelection(host.agent);
+          const model = selected
+            ? { provider: selected.provider, model: selected.model }
+            : { provider: 'deepseek-official', model: 'deepseek-flash' };
+          return { ok: true, requestId, events: committed, model };
+        } catch (error) {
+          return {
+            ok: false,
+            requestId,
+            error: controller.signal.aborted
+              ? (controller.signal.reason as TurnFailure | undefined) ?? { code: 'TURN_CANCELLED', message: 'Turn cancelled by user', status: 409 }
+              : turnFailure(error),
+          };
+        } finally {
+          controller.signal.removeEventListener('abort', onAbort);
+          this.nativeTurnObservers.delete(observer);
+        }
+      });
+    } finally {
+      this.requests.delete(requestId);
+    }
+  }
+
   private async execute(
     input: SessionScope, text: string, persona: string, requestId: string,
     workspaceId: string | undefined,
@@ -592,6 +673,7 @@ export class SessionDO extends DurableObject<Env> {
     } = {},
     allowWorkspaceOverride = false,
     modelOverride?: RunModelOverride,
+    cwd?: string,
   ): Promise<TurnResult> {
     const scope = this.assertScope(input);
     if (this.requests.has(requestId)) return { ok: false, requestId, error: { code: 'REQUEST_ACTIVE', message: 'Request is already active', status: 409 } };
@@ -627,10 +709,11 @@ export class SessionDO extends DurableObject<Env> {
               : profile?.spec.workspaceId ?? workspaceId ?? null;
           if (!allowWorkspaceOverride && profile && workspaceId !== undefined && workspaceId !== attachedWorkspace) return { ok: false, requestId, error: { code: 'WORKSPACE_MISMATCH', message: 'Workspace conflicts with the published agent', status: 409 } };
           this.replay.begin(); began = true;
+          const effectiveCwd = cwd ? workspacePath(cwd) : '/workspace';
           const runtime = await sessionRuntime(this.observedEnvironment(scope), this.ctx.storage, scope, profile, attachedWorkspace, persona, false, undefined, {...hooks, onEvent: (event, session) => {
             hooks.onEvent?.(event, session);
             if (session.id === scope.sessionId) this.replay.event(event);
-          }}, '/workspace', true, modelOverride);
+          }}, effectiveCwd, true, modelOverride);
           if (hooks.mountBridge) {
             const baseMountTools = runtime.options.mountTools;
             runtime.options.mountTools = async ctx => {
@@ -1121,6 +1204,7 @@ export class SessionDO extends DurableObject<Env> {
       onWeftEvent?: (event: RuntimeEvent) => void;
       onInterruptRaised?: (interrupt: PendingInterrupt) => void;
     } = {},
+    sessionCwd?: string,
   ): Promise<
     | {
         ok: true;
@@ -1229,7 +1313,7 @@ export class SessionDO extends DurableObject<Env> {
           }
 
           const containerInstance = engine.containerInstance ?? context.workspaceRuntime.containerInstance ?? 'basic';
-          const cwd = engine.cwd ?? '/workspace';
+          const cwd = engine.cwd ?? sessionCwd ?? '/workspace';
           const mcpServers: AcpMcpServerSpec[] = context.mcpServers
             .filter(server => server.enabled)
             .map(server => ({
@@ -1475,12 +1559,14 @@ export class SessionDO extends DurableObject<Env> {
     return { terminalEvent, ...(updated ? { updated } : {}) };
   }
 
-  /** Start a headless Runtime API run asynchronously in this SessionDO. */
+  /** Start a headless or workbench Runtime API run asynchronously in this SessionDO. */
   async runtimeStartRunAsync(input: {
     scope: SessionScope;
     runId: string;
     text: string;
     persona: string;
+    visibility?: SessionVisibility;
+    cwd?: string;
     engine?: RuntimeEngineConfig;
     workspaceId?: string;
     agent?: AgentBinding;
@@ -1516,35 +1602,45 @@ export class SessionDO extends DurableObject<Env> {
       );
     };
 
-    const operation = input.engine?.type === 'acp'
-      ? this.executeAcpRun(
-          scope,
-          input.runId,
-          input.text,
-          input.persona,
-          input.workspaceId,
-          input.engine,
-          { onInterruptRaised: notifyInterruptCallback },
-        ).then(result => this.finalizeRuntimeRun(scope, input.runId, result, input.callbackUrl, true))
-      : this.execute(
+    const operation = input.visibility === 'workbench'
+      ? this.executeWorkbenchRun(
           scope,
           input.text,
-          input.persona,
           input.runId,
-          input.workspaceId,
-          input.agent,
-          {
-            mountBridge: ctx => {
-              void ctx.plugin(WeftRuntimeEventBridge, {
-                runId: input.runId,
-                interrupts: this.interrupts,
-                onInterruptRaised: notifyInterruptCallback,
-              });
-            },
-          },
-          true,
+          {},
           input.model,
-        ).then(result => this.finalizeRuntimeRun(scope, input.runId, result, input.callbackUrl));
+        ).then(result => this.finalizeRuntimeRun(scope, input.runId, result, input.callbackUrl))
+      : input.engine?.type === 'acp'
+        ? this.executeAcpRun(
+            scope,
+            input.runId,
+            input.text,
+            input.persona,
+            input.workspaceId,
+            input.engine,
+            { onInterruptRaised: notifyInterruptCallback },
+            input.cwd,
+          ).then(result => this.finalizeRuntimeRun(scope, input.runId, result, input.callbackUrl, true))
+        : this.execute(
+            scope,
+            input.text,
+            input.persona,
+            input.runId,
+            input.workspaceId,
+            input.agent,
+            {
+              mountBridge: ctx => {
+                void ctx.plugin(WeftRuntimeEventBridge, {
+                  runId: input.runId,
+                  interrupts: this.interrupts,
+                  onInterruptRaised: notifyInterruptCallback,
+                });
+              },
+            },
+            true,
+            input.model,
+            input.cwd,
+          ).then(result => this.finalizeRuntimeRun(scope, input.runId, result, input.callbackUrl));
     this.ctx.waitUntil(operation);
   }
 
@@ -1828,6 +1924,8 @@ export class SessionDO extends DurableObject<Env> {
         runId: id,
         text: z.string().min(1).max(32_768),
         persona: z.string().max(4000),
+        visibility: sessionVisibilitySchema.optional(),
+        cwd: z.string().min(1).max(2048).optional(),
         engine: runtimeEngineConfigSchema.optional(),
         workspaceId: workspaceIdSchema.optional(),
         agent: agentBindingSchema.optional(),
@@ -1902,37 +2000,12 @@ export class SessionDO extends DurableObject<Env> {
             if (!cancelled) controller.enqueue(encoder.encode(`: ping ${payload.runId}\n\n`));
           }, 5000);
 
-          const runPromise = payload.engine?.type === 'acp'
-            ? this.executeAcpRun(
-                scope,
-                payload.runId,
-                payload.text,
-                payload.persona,
-                payload.workspaceId,
-                payload.engine,
-                {
-                  ...(agUi ? { agUi, onAgUiEvents: events => publishAgUi(events) } : { onWeftEvent: publishWeft }),
-                  onInterruptRaised: handleInterruptRaised,
-                },
-              )
-            : this.execute(
+          const runPromise = payload.visibility === 'workbench'
+            ? this.executeWorkbenchRun(
                 scope,
                 payload.text,
-                payload.persona,
                 payload.runId,
-                payload.workspaceId,
-                payload.agent,
                 {
-                  mountBridge: ctx => {
-                    void ctx.plugin(WeftRuntimeEventBridge, {
-                      runId: payload.runId,
-                      interrupts: this.interrupts,
-                      onInterruptRaised: handleInterruptRaised,
-                      onStateChange: (name, args) => {
-                        if (agUi) publishAgUi(agUi.onCustomEvent(`weft.${name}`, args));
-                      },
-                    });
-                  },
                   onEvent: (event, session) => {
                     if (session.id !== scope.sessionId) return;
                     if (agUi) {
@@ -1943,7 +2016,8 @@ export class SessionDO extends DurableObject<Env> {
                       }
                     }
                   },
-                  onFrame: frame => {
+                  onFrame: (frame, agent) => {
+                    if (agent && agent.id !== scope.sessionId) return;
                     if (agUi) {
                       publishAgUi(agUi.onAssistantFrame(frame));
                     } else {
@@ -1952,9 +2026,63 @@ export class SessionDO extends DurableObject<Env> {
                     }
                   },
                 },
-                true,
                 payload.model,
-              );
+              )
+            : payload.engine?.type === 'acp'
+              ? this.executeAcpRun(
+                  scope,
+                  payload.runId,
+                  payload.text,
+                  payload.persona,
+                  payload.workspaceId,
+                  payload.engine,
+                  {
+                    ...(agUi ? { agUi, onAgUiEvents: events => publishAgUi(events) } : { onWeftEvent: publishWeft }),
+                    onInterruptRaised: handleInterruptRaised,
+                  },
+                  payload.cwd,
+                )
+              : this.execute(
+                  scope,
+                  payload.text,
+                  payload.persona,
+                  payload.runId,
+                  payload.workspaceId,
+                  payload.agent,
+                  {
+                    mountBridge: ctx => {
+                      void ctx.plugin(WeftRuntimeEventBridge, {
+                        runId: payload.runId,
+                        interrupts: this.interrupts,
+                        onInterruptRaised: handleInterruptRaised,
+                        onStateChange: (name, args) => {
+                          if (agUi) publishAgUi(agUi.onCustomEvent(`weft.${name}`, args));
+                        },
+                      });
+                    },
+                    onEvent: (event, session) => {
+                      if (session.id !== scope.sessionId) return;
+                      if (agUi) {
+                        publishAgUi(agUi.onSessionEvent(event), event.seq);
+                      } else {
+                        for (const item of translateSessionEvent(event, payload.runId)) {
+                          publishWeft(item);
+                        }
+                      }
+                    },
+                    onFrame: frame => {
+                      if (agUi) {
+                        publishAgUi(agUi.onAssistantFrame(frame));
+                      } else {
+                        const delta = translateAssistantFrame(frame, payload.runId);
+                        if (delta) publishWeft(delta);
+                      }
+                    },
+                  },
+                  true,
+                  payload.model,
+                  payload.cwd,
+                );
 
           const operation = runPromise.then(async result => {
             const { terminalEvent } = await this.finalizeRuntimeRun(
