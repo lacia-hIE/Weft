@@ -19,7 +19,7 @@ test('task catalog survives cold hosts, expires approvals and lost logs, isolate
     assert.equal(response.status, 200, await response.clone().text());
     return await response.json() as T;
   };
-  const start = (owner = 'lifecycle') => call({operation: 'start', source: `import {request} from 'ws:approval'; export default () => request('A retained approval');`, cwd: '/workspace'}, owner);
+  const start = (owner = 'lifecycle') => call({operation: 'start', source: `import {request} from 'codemode:approval'; export default () => request('A retained approval');`, cwd: '/workspace'}, owner);
   const status = async (id: string, expected: string, owner = 'lifecycle') => {
     for (let n = 0; n < 80; n++) {const value = await call({operation: 'status', id}, owner); if (value.status === expected) return value; await delay(25);}
     throw new Error('Task never reached '+expected);

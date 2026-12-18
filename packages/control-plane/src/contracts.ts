@@ -14,8 +14,9 @@ export const agentSchema = z
     disabled: z.boolean().optional(),
     model: z
       .object({
-        provider: z.literal("deepseek"),
+        provider: z.string().trim().min(1).max(128),
         name: z.string().trim().min(1).max(128),
+        reasoningEffort: z.string().trim().min(1).max(64).optional(),
       })
       .strict()
       .optional(),
@@ -31,7 +32,7 @@ export interface AgentSpec {
   plugins: { id: string; config: Record<string, unknown>; disabled?: boolean | undefined }[];
   allowClientPlugins: boolean;
   disabled?: boolean | undefined;
-  model?: { provider: "deepseek"; name: string } | undefined;
+  model?: { provider: string; name: string; reasoningEffort?: string | undefined } | undefined;
 }
 export interface AgentRevision {
   spec: AgentSpec;

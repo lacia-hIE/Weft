@@ -1,4 +1,4 @@
-import {WorkerJavaScriptBackend} from '@cloudflare/computer/backends/worker-javascript';
+import {CodemodeBackend} from '@cloudflare/computer/backends/codemode';
 import {Workspace, WorkspaceFilesystemStub, type WorkspaceRuntimeValue, type WorkspaceObserver, type WorkspaceRuntimePendingCall, type WorkspaceModuleBackendHandle, type WorkspaceModuleBackend} from '@cloudflare/computer';
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
@@ -51,12 +51,12 @@ export class WorkspaceJavaScript {
     const cached = this.computers.get(job.backend);
     if (cached) return cached.runtime;
     if (!this.loader) throw new Error('This deployment has no JavaScript Worker Loader');
-    const backend = new WorkerJavaScriptBackend({
+    const backend = new CodemodeBackend({
       loader: this.loader, id: job.backend, root: job.root, access: job.writable ? 'read-write' : 'read',
       onInterrupt: 'replay', maxCpuMs: 30000, defaultTimeoutMs: 120000, maxTimeoutMs: 600000,
       maxResultBytes: 4194304, maxStdioBytes: 1048576, maxSourceBytes: 262144,
       maxRetainedExecutions: 256, retentionMs: 86400000, globalOutbound: null,
-      modules: {'ws:approval': {request: async ([reason], context) => {
+      modules: {'codemode:approval': {request: async ([reason], context) => {
         const text = z.string().trim().min(1).max(4000).parse(reason);
         return context.interrupt({reason: text});
       }}},

@@ -28,7 +28,7 @@ test('Computer JavaScript replays a genuine durable task across a cold host and 
     throw new Error('JavaScript task did not reach '+expected);
   };
   try {
-    const started = await call({operation: 'start', source: `import fs from 'node:fs/promises'; import {request} from 'ws:approval';
+    const started = await call({operation: 'start', source: `import fs from 'node:fs/promises'; import {request} from 'codemode:approval';
 export default async () => {
   let n = 0; try {n = Number(await fs.readFile('/workspace/replay-count.txt', 'utf8'));} catch {}
   await fs.writeFile('/workspace/replay-count.txt', String(n + 1));
@@ -55,7 +55,7 @@ export default async () => {
     assert.deepEqual(completed.value, {approved: true, count: '1'});
     assert.equal(completed.stdout.match(/BEFORE_APPROVAL/g)?.length, 1);
     assert.equal((await call({operation: 'answer', id, callId, approved: true})).status, 400);
-    const cancelled = await call({operation: 'start', source: `import {request} from 'ws:approval'; export default () => request('Cancel this task');`, cwd: '/workspace', writable: false, timeoutMs: 3000});
+    const cancelled = await call({operation: 'start', source: `import {request} from 'codemode:approval'; export default () => request('Cancel this task');`, cwd: '/workspace', writable: false, timeoutMs: 3000});
     const pending = await until(cancelled.value.id, 'waiting');
     assert.equal((await call({operation: 'cancel', id: pending.id})).value.status, 'cancelled');
     assert.equal((await call({operation: 'answer', id: pending.id, callId: pending.pending[0]!.callId, approved: true})).status, 400);

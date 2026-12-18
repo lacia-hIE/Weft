@@ -17,7 +17,7 @@ test('durable JavaScript approval uses the original DSH waterfall and resumes th
     tasks.length = 0;
     const body = await request.json() as {messages: unknown}; collect(body.messages);
     const task = tasks.at(-1);
-    if (!task) return nativeFixtureResponse({name: 'javascript_task', input: {operation: 'start', source: `import {request} from 'ws:approval'; export default async () => {const answer = await request('Approve the durable Worker report'); return {approved: answer.approved};}`}});
+    if (!task) return nativeFixtureResponse({name: 'javascript_task', input: {operation: 'start', source: `import {request} from 'codemode:approval'; export default async () => {const answer = await request('Approve the durable Worker report'); return {approved: answer.approved};}`}});
     if (task.status === 'waiting') return nativeFixtureResponse({name: 'javascript_task', input: {operation: 'approve', id: task.id, callId: task.pending[0]!.callId}});
     if (task.status === 'running') return nativeFixtureResponse({name: 'javascript_task', input: {operation: 'status', id: task.id}});
     assert.equal(task.status, 'completed');

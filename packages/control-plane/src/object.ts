@@ -323,6 +323,74 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
     if (endpoint !== 'settings/describe' && endpoint !== 'settings/openSettingsDocument') await this.renderSettingsDocument(scope);
     return response;
   }
+  /** List configured environment credential ref names (presence only; values are never exposed). */
+  async runtimeCredentialRefs(scope: ControlScope): Promise<string[]> {
+    this.scope(scope);
+    this.settings(scope);
+    return this.ctx.storage.sql
+      .exec<{ ref: string }>('SELECT ref FROM weft_credential_refs ORDER BY ref')
+      .toArray()
+      .map(row => row.ref);
+  }
+  /** Return redacted environment configuration summary + editable namespaces for /api/v1/config. */
+  async runtimeConfigDescribe(scope: ControlScope): Promise<Response> {
+    await this.syncSettingsDocument(scope);
+    const settings = this.settings(scope);
+    const described = await settings.describe();
+    const credentialRefs = await this.runtimeCredentialRefs(scope);
+    const models = settings.modelSections();
+    const rawServers = (settings.value(MCP_NAMESPACE).servers ?? []) as import('../../native-mcp/src/index.ts').McpServer[];
+    const mcpServers = rawServers.map(server => ({
+      name: server.name,
+      url: server.url,
+      headerNames: Object.keys(server.headers ?? {}),
+      toolCallTimeoutMs: server.toolCallTimeoutMs,
+      enabled: server.enabled,
+    }));
+    const permission = settings.value(PERMISSION_NAMESPACE).defaultPreset;
+    return Response.json({
+      revision: settings.revision,
+      models: {
+        baseModel: models.baseModel,
+        ...(models.defaultModel ? { defaultModel: models.defaultModel } : {}),
+        deepseek: models.deepseek,
+        piAi: models.piAi,
+      },
+      mcpServers,
+      workspaceRuntime: settings.value(WORKSPACE_RUNTIME_NAMESPACE),
+      permissions: { ...(typeof permission === 'string' ? { defaultPreset: permission } : {}) },
+      loop: settings.value(LOOP_NAMESPACE),
+      subagents: settings.value(SUBAGENT_NAMESPACE),
+      profileEnablement: settings.profileEnablement(),
+      credentials: credentialRefs.map(ref => ({ ref, configured: true, source: 'environment' as const })),
+      namespaces: described.namespaces,
+    });
+  }
+  /** Toggle one official profile plugin row from /api/v1/config/runtime. */
+  async runtimeSetProfilePluginEnabled(scope: ControlScope, id: string, enabled: boolean): Promise<Response> {
+    await this.syncSettingsDocument(scope);
+    try {
+      const changed = await this.settings(scope).setProfilePluginEnabled(id, enabled);
+      await this.renderSettingsDocument(scope);
+      return Response.json({ id, enabled, changed });
+    } catch (error) {
+      return Response.json({ error: error instanceof Error ? error.message : 'Invalid plugin enablement' }, { status: 400 });
+    }
+  }
+  /** Save the environment's default model selection from /api/v1/config/models. */
+  async runtimeSaveDefaultModel(
+    scope: ControlScope,
+    selected: { provider: string; model: string; reasoningEffort?: string },
+  ): Promise<Response> {
+    await this.syncSettingsDocument(scope);
+    try {
+      await this.settings(scope).saveDefault(selected);
+      await this.renderSettingsDocument(scope);
+      return Response.json({ defaultModel: selected });
+    } catch (error) {
+      return Response.json({ error: error instanceof Error ? error.message : 'Invalid default model' }, { status: 400 });
+    }
+  }
   /** The tenant registers a new environment only after its initial profile is valid and durable. */
   async nativeInitializeEnvironment(scope: ControlScope, configuration: string): Promise<Response> {
     this.scope(scope);

@@ -25,7 +25,7 @@ export const SCOPE_GROUPS: { label: string; scopes: ApiScope[] }[] = [
   { label: '环境管理', scopes: ['environments:read', 'environments:write', 'environments:lifecycle'] },
   { label: 'Sandbox', scopes: ['sandboxes:read', 'sandboxes:write', 'sandboxes:exec', 'sandboxes:snapshot'] },
   { label: 'Session 与 Run', scopes: ['sessions:read', 'sessions:write', 'sessions:run', 'sessions:approve'] },
-  { label: 'Agent 与密钥', scopes: ['agents:read', 'agents:write', 'tokens:mint', 'keys:read', 'keys:write'] },
+  { label: 'Agent 与配置', scopes: ['agents:read', 'agents:write', 'config:read', 'config:write', 'tokens:mint', 'keys:read', 'keys:write'] },
 ];
 
 const UNIFIED_PRESETS: { label: string; environmentId?: string; scopes: ApiScope[] }[] = [

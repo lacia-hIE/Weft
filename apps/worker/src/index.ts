@@ -37,6 +37,7 @@ import {
   type AcpMcpServerSpec,
 } from '../../../packages/engine-acp/src/index.ts';
 import { PROCESS_PATH } from '../../../packages/workspace/src/process-protocol.ts';
+import type { RunModelOverride } from '../../../packages/native-models/src/index.ts';
 import type { NativeSessionContext } from '../../../packages/control-plane/src/object.ts';
 import { handleNativeRequest } from './native-http.ts';
 import { TenantDO, EnvironmentDO, controlFor, controlScope,tenantAddress } from '../../../packages/control-plane/src/object.ts';
@@ -590,6 +591,7 @@ export class SessionDO extends DurableObject<Env> {
       mountBridge?: (ctx: Context) => void;
     } = {},
     allowWorkspaceOverride = false,
+    modelOverride?: RunModelOverride,
   ): Promise<TurnResult> {
     const scope = this.assertScope(input);
     if (this.requests.has(requestId)) return { ok: false, requestId, error: { code: 'REQUEST_ACTIVE', message: 'Request is already active', status: 409 } };
@@ -628,7 +630,7 @@ export class SessionDO extends DurableObject<Env> {
           const runtime = await sessionRuntime(this.observedEnvironment(scope), this.ctx.storage, scope, profile, attachedWorkspace, persona, false, undefined, {...hooks, onEvent: (event, session) => {
             hooks.onEvent?.(event, session);
             if (session.id === scope.sessionId) this.replay.event(event);
-          }});
+          }}, '/workspace', true, modelOverride);
           if (hooks.mountBridge) {
             const baseMountTools = runtime.options.mountTools;
             runtime.options.mountTools = async ctx => {
@@ -1170,6 +1172,26 @@ export class SessionDO extends DurableObject<Env> {
 
           const effectiveWorkspaceId = workspaceId ?? 'default';
           workspaceIdSchema.parse(effectiveWorkspaceId);
+          const storedConfig = this.ctx.storage.sql.exec<{ workspace_id: string | null }>(
+            'SELECT workspace_id FROM weft_session_config WHERE id=1',
+          ).toArray()[0];
+          if (storedConfig && storedConfig.workspace_id !== null && storedConfig.workspace_id !== effectiveWorkspaceId) {
+            return {
+              ok: false as const,
+              requestId: runId,
+              error: {
+                code: 'WORKSPACE_MISMATCH',
+                message: 'Session is already bound to another workspace',
+                status: 409,
+              },
+            };
+          }
+          if (!storedConfig) {
+            this.ctx.storage.sql.exec(
+              'INSERT INTO weft_session_config (id, workspace_id, agent_document) VALUES (1, ?, NULL)',
+              effectiveWorkspaceId,
+            );
+          }
           const workspaceScope = {
             tenantId: scope.tenantId,
             ...(scope.environmentId ? { environmentId: scope.environmentId } : {}),
@@ -1462,6 +1484,7 @@ export class SessionDO extends DurableObject<Env> {
     engine?: RuntimeEngineConfig;
     workspaceId?: string;
     agent?: AgentBinding;
+    model?: RunModelOverride;
     callbackUrl?: string;
   }): Promise<void> {
     const scope = this.assertScope(input.scope);
@@ -1520,6 +1543,7 @@ export class SessionDO extends DurableObject<Env> {
             },
           },
           true,
+          input.model,
         ).then(result => this.finalizeRuntimeRun(scope, input.runId, result, input.callbackUrl));
     this.ctx.waitUntil(operation);
   }
@@ -1807,6 +1831,11 @@ export class SessionDO extends DurableObject<Env> {
         engine: runtimeEngineConfigSchema.optional(),
         workspaceId: workspaceIdSchema.optional(),
         agent: agentBindingSchema.optional(),
+        model: z.object({
+          provider: z.string().trim().min(1).max(128),
+          model: z.string().trim().min(1).max(128),
+          reasoningEffort: z.string().trim().min(1).max(64).optional(),
+        }).strict().optional(),
         protocol: z.enum(['weft-v1', 'ag-ui']).default('weft-v1'),
         callbackUrl: z.string().url().max(2048).optional(),
       }).strict().parse(await request.json());
@@ -1924,6 +1953,7 @@ export class SessionDO extends DurableObject<Env> {
                   },
                 },
                 true,
+                payload.model,
               );
 
           const operation = runPromise.then(async result => {

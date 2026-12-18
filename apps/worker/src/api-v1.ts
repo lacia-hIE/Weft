@@ -24,6 +24,7 @@ import { HttpError, readJson } from './http.ts';
 import { handleEnvironmentsApiRequest } from './api-environments.ts';
 import { handleSandboxesApiRequest } from './api-sandboxes.ts';
 import { handleRunsApiRequest } from './api-runs.ts';
+import { handleConfigApiRequest } from './api-config.ts';
 
 const API_HEADERS = {
   'cache-control': 'no-store',
@@ -275,6 +276,9 @@ export async function handlePublicApiRequest(
 
     const runsResponse = await handleRunsApiRequest(request, env, ctx, auth);
     if (runsResponse) return runsResponse;
+
+    const configResponse = await handleConfigApiRequest(request, env, auth);
+    if (configResponse) return configResponse;
 
     return apiError(404, 'NOT_FOUND', 'Runtime API route not found');
   } catch (error) {

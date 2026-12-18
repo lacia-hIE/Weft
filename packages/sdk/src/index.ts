@@ -14,7 +14,63 @@ import type {
 } from '../../runtime-protocol/src/contracts.ts';
 import type { AgUiEvent, EventProtocol, JsonPatchOp } from '../../runtime-protocol/src/ag-ui.ts';
 import type { PendingInterrupt } from '../../runtime-protocol/src/interrupts.ts';
-import type { AgentRevision, AgentSpec, EnvironmentRecord } from '../../control-plane/src/contracts.ts';
+import type { AgentRevision, AgentSpec, ClientPlugin, ClientPluginInput, EnvironmentRecord } from '../../control-plane/src/contracts.ts';
+
+export interface PluginCatalogEntry {
+  id: string;
+  title: string;
+  description: string;
+  workspace: boolean;
+  schema: unknown;
+  defaults: Record<string, unknown>;
+}
+
+export interface CredentialStatus {
+  ref: string;
+  configured: boolean;
+  source?: string;
+  writable?: boolean;
+}
+
+export interface RedactedMcpServer {
+  name: string;
+  url: string;
+  headerNames: string[];
+  toolCallTimeoutMs: number;
+  enabled: boolean;
+}
+
+export interface McpServerInput {
+  name: string;
+  url: string;
+  headers?: Record<string, string>;
+  toolCallTimeoutMs?: number;
+  enabled?: boolean;
+}
+
+export interface ModelSelectionInput {
+  provider: string;
+  model: string;
+  reasoningEffort?: string;
+}
+
+export interface EnvironmentConfigView {
+  revision: number;
+  models: {
+    baseModel: ModelSelectionInput;
+    defaultModel?: ModelSelectionInput;
+    deepseek: Record<string, unknown>;
+    piAi: Record<string, unknown>;
+  };
+  mcpServers: RedactedMcpServer[];
+  workspaceRuntime: { shell: 'auto' | 'worker' | 'container'; containerInstance: 'basic' | 'standard-1' | 'standard-2' };
+  permissions: { defaultPreset?: string };
+  loop: { maxParallelToolCalls: number };
+  subagents: Record<string, unknown>;
+  profileEnablement: Record<string, boolean>;
+  credentials: CredentialStatus[];
+  namespaces: Array<{ ns: string; revision: number; value: Record<string, unknown>; schema?: unknown }>;
+}
 
 export type {
   ApiKeyRecord,
@@ -35,6 +91,8 @@ export type {
   PendingInterrupt,
   AgentRevision,
   AgentSpec,
+  ClientPlugin,
+  ClientPluginInput,
   EnvironmentRecord,
 };
 
@@ -318,6 +376,7 @@ export class SessionHandle {
       idempotencyKey?: string;
       sandboxId?: string;
       agent?: { id: string; revision?: number };
+      model?: ModelSelectionInput;
       persona?: string;
       callbackUrl?: string;
     } = {},
@@ -337,6 +396,7 @@ export class SessionHandle {
       idempotencyKey?: string;
       sandboxId?: string;
       agent?: { id: string; revision?: number };
+      model?: ModelSelectionInput;
       persona?: string;
       callbackUrl?: string;
     } = {},
@@ -355,6 +415,7 @@ export class SessionHandle {
       idempotencyKey?: string;
       sandboxId?: string;
       agent?: { id: string; revision?: number };
+      model?: ModelSelectionInput;
       persona?: string;
       callbackUrl?: string;
     } = {},
@@ -525,6 +586,101 @@ export class Weft {
     },
     publish: async (spec: AgentSpec, expectedRevision: number): Promise<AgentRevision> =>
       (await this.requestJson<{ agent: AgentRevision }>('POST', '/api/v1/agents', { spec, expectedRevision })).agent,
+  };
+
+  readonly plugins = {
+    list: (): Promise<{ upstream: string; plugins: PluginCatalogEntry[]; clientPlugins: ClientPlugin[] }> =>
+      this.requestJson('GET', '/api/v1/plugins'),
+    publishClient: async (input: ClientPluginInput): Promise<ClientPlugin> =>
+      (await this.requestJson<{ clientPlugin: ClientPlugin }>('POST', '/api/v1/plugins/client', input)).clientPlugin,
+    enableClient: async (pluginId: string, revision: string, enabled: boolean): Promise<ClientPlugin> =>
+      (await this.requestJson<{ clientPlugin: ClientPlugin }>(
+        'POST',
+        `/api/v1/plugins/client/${encodeURIComponent(pluginId)}/enable`,
+        { revision, enabled },
+      )).clientPlugin,
+  };
+
+  readonly config = {
+    get: (): Promise<EnvironmentConfigView> =>
+      this.requestJson('GET', '/api/v1/config'),
+    namespaces: {
+      get: async (ns: string): Promise<{ ns: string; revision: number; value: Record<string, unknown>; schema?: unknown }> =>
+        (await this.requestJson<{ namespace: { ns: string; revision: number; value: Record<string, unknown>; schema?: unknown } }>(
+          'GET',
+          `/api/v1/config/namespaces/${encodeURIComponent(ns)}`,
+        )).namespace,
+      update: async (
+        ns: string,
+        patch: Record<string, unknown>,
+        expectedRevision?: number,
+      ): Promise<{ ns: string; revision: number; value: Record<string, unknown>; schema?: unknown }> =>
+        (await this.requestJson<{ namespace: { ns: string; revision: number; value: Record<string, unknown>; schema?: unknown } }>(
+          'PATCH',
+          `/api/v1/config/namespaces/${encodeURIComponent(ns)}`,
+          { patch, ...(expectedRevision !== undefined ? { expectedRevision } : {}) },
+        )).namespace,
+      replace: async (
+        ns: string,
+        section: Record<string, unknown>,
+        expectedRevision?: number,
+      ): Promise<{ ns: string; revision: number; value: Record<string, unknown>; schema?: unknown }> =>
+        (await this.requestJson<{ namespace: { ns: string; revision: number; value: Record<string, unknown>; schema?: unknown } }>(
+          'PUT',
+          `/api/v1/config/namespaces/${encodeURIComponent(ns)}`,
+          { section, ...(expectedRevision !== undefined ? { expectedRevision } : {}) },
+        )).namespace,
+    },
+    models: {
+      get: (): Promise<{ models: EnvironmentConfigView['models']; revision: number }> =>
+        this.requestJson('GET', '/api/v1/config/models'),
+      update: (input: {
+        default?: ModelSelectionInput;
+        deepseek?: Record<string, unknown>;
+        providers?: Record<string, unknown>;
+      }): Promise<{ models: EnvironmentConfigView['models']; revision: number }> =>
+        this.requestJson('PATCH', '/api/v1/config/models', input),
+    },
+    mcpServers: {
+      list: async (): Promise<RedactedMcpServer[]> =>
+        (await this.requestJson<{ servers: RedactedMcpServer[] }>('GET', '/api/v1/config/mcp-servers')).servers,
+      set: async (servers: McpServerInput[]): Promise<RedactedMcpServer[]> =>
+        (await this.requestJson<{ servers: RedactedMcpServer[] }>('PUT', '/api/v1/config/mcp-servers', { servers })).servers,
+    },
+    runtime: {
+      get: (): Promise<{
+        workspaceRuntime: EnvironmentConfigView['workspaceRuntime'];
+        permissions: EnvironmentConfigView['permissions'];
+        loop: EnvironmentConfigView['loop'];
+        subagents: EnvironmentConfigView['subagents'];
+        profileEnablement: EnvironmentConfigView['profileEnablement'];
+        revision: number;
+      }> => this.requestJson('GET', '/api/v1/config/runtime'),
+      update: (input: {
+        shell?: 'auto' | 'worker' | 'container';
+        containerInstance?: 'basic' | 'standard-1' | 'standard-2';
+        maxParallelToolCalls?: number;
+        defaultPermissionPreset?: string;
+        pluginEnablement?: Record<string, boolean>;
+      }): Promise<{
+        workspaceRuntime: EnvironmentConfigView['workspaceRuntime'];
+        permissions: EnvironmentConfigView['permissions'];
+        loop: EnvironmentConfigView['loop'];
+        subagents: EnvironmentConfigView['subagents'];
+        profileEnablement: EnvironmentConfigView['profileEnablement'];
+        revision: number;
+      }> => this.requestJson('PATCH', '/api/v1/config/runtime', input),
+    },
+    credentials: {
+      list: async (refs?: string[]): Promise<CredentialStatus[]> => {
+        const suffix = refs && refs.length > 0 ? `?refs=${encodeURIComponent(refs.join(','))}` : '';
+        return (await this.requestJson<{ credentials: CredentialStatus[] }>('GET', `/api/v1/config/credentials${suffix}`)).credentials;
+      },
+      set: (ref: string, value: string): Promise<CredentialStatus> =>
+        this.requestJson('PUT', `/api/v1/config/credentials/${encodeURIComponent(ref)}`, { value }),
+      delete: (ref: string): Promise<CredentialStatus> =>
+        this.requestJson('DELETE', `/api/v1/config/credentials/${encodeURIComponent(ref)}`),
+    },
   };
 
   readonly sessions = {

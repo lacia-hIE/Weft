@@ -35,6 +35,11 @@ export const createRunSchema = z.object({
     id: resourceIdSchema,
     revision: z.number().int().positive().optional(),
   }).strict().optional(),
+  model: z.object({
+    provider: z.string().trim().min(1).max(128),
+    model: z.string().trim().min(1).max(128),
+    reasoningEffort: z.string().trim().min(1).max(64).optional(),
+  }).strict().optional(),
   persona: z.string().max(4000).optional(),
   stream: z.boolean().default(false),
   protocol: z.enum(['weft-v1', 'ag-ui']).default('weft-v1'),

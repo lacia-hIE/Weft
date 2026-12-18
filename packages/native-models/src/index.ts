@@ -113,6 +113,48 @@ export function defaultSelectionOf(models: EnvironmentModels, agentModel: string
   return agentModel ? {provider: 'deepseek-official', model: agentModel} : {...models.baseModel};
 }
 
+export interface AgentModelSpec {
+  provider: string;
+  name: string;
+  reasoningEffort?: string | undefined;
+}
+
+export interface RunModelOverride {
+  provider: string;
+  model: string;
+  reasoningEffort?: string | undefined;
+}
+
+function normalizeProvider(provider: string): string {
+  return provider === 'deepseek' ? 'deepseek-official' : provider;
+}
+
+/**
+ * Resolve the effective model selection across Run override, AgentSpec.model,
+ * and Environment defaults (preserving native default precedence for legacy deepseek presets).
+ */
+export function resolveModelSelection(
+  models: EnvironmentModels,
+  agentModel: AgentModelSpec | undefined,
+  runOverride?: RunModelOverride,
+): { provider: string; model: string; reasoningEffort?: string } {
+  if (runOverride) {
+    return {
+      provider: normalizeProvider(runOverride.provider),
+      model: runOverride.model,
+      ...(runOverride.reasoningEffort ? { reasoningEffort: runOverride.reasoningEffort } : {}),
+    };
+  }
+  if (agentModel && (agentModel.provider !== 'deepseek' || !models.defaultModel)) {
+    return {
+      provider: normalizeProvider(agentModel.provider),
+      model: agentModel.name,
+      ...(agentModel.reasoningEffort ? { reasoningEffort: agentModel.reasoningEffort } : {}),
+    };
+  }
+  return defaultSelectionOf(models, agentModel?.name);
+}
+
 /** Read the model sections an EnvironmentDO returned across the RPC boundary. */
 export async function readModelSections(response: Response): Promise<EnvironmentModels> {
   if (!response.ok) throw new Error('Environment model settings are unavailable');

@@ -6,7 +6,7 @@ import type { AgentRevision } from '../../../packages/control-plane/src/contract
 import type { RuntimeOptions } from '../../../packages/harness-runtime/src/runtime.ts';
 import type { createSessionReader } from '../../../packages/harness-runtime/src/session-reader.ts';
 import { ModelConfigurationError, nativeTurnTimeoutsFor, turnTimeoutFor } from '../../../packages/model-provider/src/index.ts';
-import { credentialRefFor, defaultSelectionOf, mountNativeModels, readModelSections, type EnvironmentModels } from '../../../packages/native-models/src/index.ts';
+import { credentialRefFor, mountNativeModels, readModelSections, resolveModelSelection, type EnvironmentModels, type RunModelOverride } from '../../../packages/native-models/src/index.ts';
 import { EnvironmentCredentialReader } from '../../../packages/native-environment/src/index.ts';
 import { ScriptedAdapter } from '../../../packages/harness-runtime/src/scripted-adapter.ts';
 import { currentModelSelection } from '../../../packages/harness-runtime/src/model-selection.ts';
@@ -56,7 +56,7 @@ function rootPersona(profile: AgentRevision): string {
   return typeof prefix === 'string' ? prefix : profile.spec.persona;
 }
 
-export async function sessionRuntime(env: Env, storage: DurableObjectStorage, scope: SessionScope, profile: AgentRevision | undefined, workspaceId: string | null, persona: string, presentation: boolean, reader?: Reader, hooks: Pick<RuntimeOptions, 'onEvent' | 'onFrame'> = {}, cwd = '/workspace', requireCredential = true) {
+export async function sessionRuntime(env: Env, storage: DurableObjectStorage, scope: SessionScope, profile: AgentRevision | undefined, workspaceId: string | null, persona: string, presentation: boolean, reader?: Reader, hooks: Pick<RuntimeOptions, 'onEvent' | 'onFrame'> = {}, cwd = '/workspace', requireCredential = true, modelOverride?: RunModelOverride) {
   const owner = controlScope(scope.tenantId, scope.environmentId);
   const control = controlFor(env, owner);
   let runtimeRoot: Context | undefined;
@@ -69,7 +69,7 @@ export async function sessionRuntime(env: Env, storage: DurableObjectStorage, sc
   const credentialSet = async (ref: string) => context.credentials[ref] ?? await control.nativeResolveCredential(owner, credentialRef(ref)) !== undefined;
   const selection = (): ModelSelection => {
     if (!models) return {provider: 'validation', model: 'scripted'};
-    const {reasoningEffort, ...route} = defaultSelectionOf(models, profile?.spec.model?.name);
+    const {reasoningEffort, ...route} = resolveModelSelection(models, profile?.spec.model, modelOverride);
     return {...route, ...(reasoningEffort === undefined ? {} : {reasoningEffort: ReasoningEffortId(reasoningEffort)})};
   };
   if (models && requireCredential) {
@@ -122,9 +122,11 @@ export async function sessionRuntime(env: Env, storage: DurableObjectStorage, sc
       if (runtimeRoot) updateVolatile(runtimeRoot.agentLoop.config.maxParallelToolCalls, AgentLoop.Config({maxParallelToolCalls: next.maxParallelToolCalls}).maxParallelToolCalls);
       if (refreshSubagents) refreshSubagents(context.subagents as unknown as SubagentLimits);
       // Settings edits to official profile rows reach a live Session before its next turn.
+      if (world && (presentation || mcp.length > 0 || (context.mcpServers ?? []).some(s => s.enabled))) {
+        mcp = await reconcileMcpServers(world, mcp, mcpEntries(context.mcpServers ?? []));
+      }
       if (presentation && world) {
         profileOverrides = await reconcileProfileOverrides(world, profileOverrides, context.profileOverrides);
-        mcp = await reconcileMcpServers(world, mcp, mcpEntries(context.mcpServers ?? []));
         const boundary = activeAgent && world.agents.turnBoundaryOf(activeAgent.session);
         // Assembly also runs between steps and model selection can refresh while a turn is active.
         // Change policy fibers only at that turn's first assembly, or while the Agent is idle.
@@ -152,7 +154,9 @@ export async function sessionRuntime(env: Env, storage: DurableObjectStorage, sc
     mountTools: async ctx => {
       registerIdentityTool(ctx, scope.tenantId);
       // Remote MCP servers mount after the profile's late rows, beside the original MCP resources tools.
-      if (presentation) mcp = await reconcileMcpServers(ctx, mcp, mcpEntries(context.mcpServers ?? []));
+      if (presentation || (context.mcpServers ?? []).some(s => s.enabled)) {
+        mcp = await reconcileMcpServers(ctx, mcp, mcpEntries(context.mcpServers ?? []));
+      }
       if (presentation) forwardNativeNotifications(ctx, env, owner, () => activeAgent !== undefined);
       // run_code programs run in per-run Dynamic Workers; PTC presentation waits for this service.
       if (presentation) await ctx.plugin(WorkerPtcRuntime, {...(env.LOADER ? {loader: env.LOADER} : {}), cwd});
@@ -176,7 +180,9 @@ export async function sessionRuntime(env: Env, storage: DurableObjectStorage, sc
             return body.value!.removed;
           }});
         }
-        if (presentation) {
+        const headlessNeedsShell = !presentation
+          && Boolean(profile?.spec.plugins.some(p => !p.disabled && ['tool-bash', 'persistent-bash', 'terminal-bash', 'pty'].includes(p.id)));
+        if (presentation || headlessNeedsShell) {
           const stub = env.WORKSPACES.getByName(workspaceAddress(workspace));
           // The environment, or under `auto` the agent, chooses where commands run; ripgrep requests the container itself.
           runtimeChoice = new WorkspaceRuntimeChoice(ctx, storage, () => context.workspaceRuntime.shell);

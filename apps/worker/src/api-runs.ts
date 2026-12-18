@@ -276,6 +276,7 @@ async function handleCreateRun(
         ...(session.engine ? { engine: session.engine } : {}),
         ...(effectiveSandboxId ? { workspaceId: effectiveSandboxId } : {}),
         ...(effectiveAgent ? { agent: effectiveAgent } : {}),
+        ...(data.model ? { model: data.model } : {}),
         ...(data.callbackUrl ? { callbackUrl: data.callbackUrl } : {}),
       }),
     }));
@@ -291,6 +292,7 @@ async function handleCreateRun(
     ...(session.engine ? { engine: session.engine } : {}),
     ...(effectiveSandboxId ? { workspaceId: effectiveSandboxId } : {}),
     ...(effectiveAgent ? { agent: effectiveAgent } : {}),
+    ...(data.model ? { model: data.model } : {}),
     ...(data.callbackUrl ? { callbackUrl: data.callbackUrl } : {}),
   });
   return apiJson({ run }, 202, { 'x-weft-run-id': run.id });

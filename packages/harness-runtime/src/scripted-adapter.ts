@@ -25,7 +25,7 @@ export class ScriptedAdapter extends LlmAdapter {
       const id = ToolCallId(crypto.randomUUID());
       const taskFixture = options.messages.some(message => message.role === 'user' && message.content.some(block => block.type === 'text' && block.text.includes('WEFT_DURABLE_TASK_FIXTURE')));
       const name = taskFixture ? 'javascript_task' : 'tenant_identity';
-      const args = taskFixture ? JSON.stringify({operation: 'start', source: `import {request} from 'ws:approval'; export default () => request('Keep the browser fixture task waiting');`}) : '{}';
+      const args = taskFixture ? JSON.stringify({operation: 'start', source: `import {request} from 'codemode:approval'; export default () => request('Keep the browser fixture task waiting');`}) : '{}';
       yield { type: 'block-start', index: toolIndex, blockType: 'tool-call' };
       yield { type: 'tool-call-delta', index: toolIndex, id, name, argumentsDelta: args };
       yield { type: 'block-end', index: toolIndex, block: { type: 'tool-call', id, name, arguments: args } };
