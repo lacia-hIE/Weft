@@ -3,7 +3,7 @@ import type { Env } from './index.ts';
 import { controlFor, controlScope } from '../../../packages/control-plane/src/object.ts';
 import { id as resourceIdSchema, type TenantState } from '../../../packages/control-plane/src/contracts.ts';
 import { sessionAddress, type SessionScope } from '../../../packages/tenant/src/index.ts';
-import { workspaceAddress, workspacePath } from '../../../packages/workspace/src/protocol.ts';
+import { workspacePath } from '../../../packages/workspace/src/protocol.ts';
 import {
   requireEndUserMatch,
   requireResource,
@@ -19,6 +19,7 @@ import {
   generateSessionId,
   replyRunSchema,
   resumeRunSchema,
+  sessionVisibilitySchema,
   type EventProtocol,
   type PendingInterrupt,
   type RuntimeEvent,
@@ -167,16 +168,6 @@ async function handleCreateSession(
     }
   }
 
-  const isWorkbench = data.visibility === 'workbench';
-  if (isWorkbench) {
-    if (data.engine?.type === 'acp') {
-      return apiError(400, 'INVALID_REQUEST', 'Workbench visibility currently supports the built-in DSH engine only');
-    }
-    if (data.sandboxId && data.sandboxId !== 'default') {
-      return apiError(400, 'INVALID_REQUEST', 'Workbench sessions must use the default workspace volume');
-    }
-  }
-
   if (data.sandboxId && data.sandboxId !== 'default') {
     const sandbox = await environment.sandboxGet(envScope, data.sandboxId);
     if (!sandbox) {
@@ -192,38 +183,6 @@ async function handleCreateSession(
   }
 
   const sessionId = data.id ?? generateSessionId();
-  let effectiveCwd = normalizedCwd;
-  if (isWorkbench) {
-    const wsScope = {
-      tenantId: auth.tenantId,
-      environmentId: auth.environmentId,
-      workspaceId: 'default',
-    };
-    if (effectiveCwd && effectiveCwd !== '/workspace') {
-      const wsStub = env.WORKSPACES.getByName(workspaceAddress(wsScope));
-      const mk = await wsStub.call(wsScope, { type: 'mkdir', path: effectiveCwd });
-      if (!mk.ok) {
-        const err = (await mk.json().catch(() => ({}))) as { error?: string };
-        return apiError(400, 'INVALID_REQUEST', err.error ?? `Cannot prepare workspace directory ${effectiveCwd}`);
-      }
-    }
-    const nativeWs = await environment.nativeResolveWorkspace(envScope, undefined, effectiveCwd);
-    effectiveCwd = nativeWs.path;
-    const scope = sessionScopeOf(auth, sessionId);
-    const sessionDo = env.SESSIONS.getByName(sessionAddress(scope));
-    const binding = data.agent
-      ? { id: data.agent.id, ...(data.agent.revision !== undefined ? { revision: data.agent.revision } : {}) }
-      : undefined;
-    const createdNative = await sessionDo.nativeCreate(scope, binding, 'default', nativeWs.path);
-    if (!createdNative) {
-      return apiError(409, 'SESSION_EXISTS', `Session ${sessionId} already exists`);
-    }
-    if (data.title) {
-      await sessionDo.nativeRename(scope, data.title);
-    }
-    await environment.nativeAttachWorkspace(envScope, nativeWs.workspaceId, sessionId);
-  }
-
   const nowIso = new Date().toISOString();
   const record: RuntimeSessionRecord = {
     id: sessionId,
@@ -233,9 +192,9 @@ async function handleCreateSession(
     ...(data.agent
       ? { agent: { id: data.agent.id, ...(data.agent.revision !== undefined ? { revision: data.agent.revision } : {}) } }
       : {}),
-    ...(isWorkbench ? { sandboxId: 'default' } : data.sandboxId ? { sandboxId: data.sandboxId } : {}),
-    ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
-    visibility: data.visibility,
+    ...(data.sandboxId ? { sandboxId: data.sandboxId } : {}),
+    ...(normalizedCwd ? { cwd: normalizedCwd } : {}),
+    visibility: 'headless',
     ...(data.persona ? { persona: data.persona } : {}),
     ...(data.engine ? { engine: data.engine } : {}),
     createdAt: nowIso,
@@ -420,7 +379,9 @@ export async function handleRunsApiRequest(
     if (request.method === 'GET') {
       requireScope(auth, 'sessions:read');
       const envScope = controlScope(auth.tenantId, auth.environmentId);
-      let sessions: RuntimeSessionRecord[] = await controlFor(env, envScope).runtimeSessionList(envScope, auth.endUserId);
+      const visibility = sessionVisibilitySchema.optional().safeParse(new URL(request.url).searchParams.get('visibility') ?? undefined);
+      if (!visibility.success) return apiError(400, 'INVALID_REQUEST', 'visibility must be headless or workbench');
+      let sessions: RuntimeSessionRecord[] = await controlFor(env, envScope).runtimeSessionList(envScope, auth.endUserId, visibility.data);
       if (auth.kind === 'capability' && auth.resource?.kind === 'session') {
         sessions = sessions.filter(item => item.id === auth.resource!.id);
       }

@@ -1,0 +1,49 @@
+.weft-runtime-visibility {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px var(--dsh-sidebar-row-padding, 8px) 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+.weft-runtime-visibility select {
+  min-width: 0;
+  max-width: 70%;
+  padding: 4px 6px;
+  border: 1px solid var(--dsw-alias-border-1, #8885);
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+}
+.weft-runtime-sessions { padding: 2px var(--dsh-sidebar-row-padding, 8px); }
+.weft-runtime-sessions > p { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.weft-runtime-session-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.weft-runtime-session-row:hover, .weft-runtime-session-row:focus-visible { background: var(--dsw-alias-interactive-bg-hover); }
+.weft-runtime-session-row span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 100%; }
+.weft-runtime-session-row small, .weft-runtime-detail small { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.weft-runtime-detail.weft-runtime-detail { width: min(680px, 100%); }
+.weft-runtime-detail-scroll { max-height: 65vh; overflow: auto; overflow-wrap: anywhere; }
+.weft-runtime-detail-scroll h3 { margin: 16px 0 8px; font-size: 14px; }
+.weft-runtime-run { border-bottom: 1px solid var(--dsw-alias-border-1, #8885); padding: 12px 0; }
+.weft-runtime-run header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+.weft-runtime-run p { white-space: pre-wrap; margin: 4px 0 10px; }
+.weft-runtime-detail-scroll > button { margin-top: 12px; }
+.weft-runtime-events { margin-top: 10px; }
+.weft-runtime-events details { padding: 6px 0; }
+.weft-runtime-events summary { cursor: pointer; }
+.weft-runtime-events pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }

@@ -99,6 +99,15 @@ test('@weft/sdk drives standalone sandbox + streaming/async Durable Agent runs, 
     assert.ok(allEvents.lastSeq >= 0);
     const tailEvents = await session.events({ afterSeq: allEvents.lastSeq });
     assert.equal(tailEvents.events.length, 0);
+    const consolePath = `/v1/tenants/${tenantId('alpha')}/native/runtime-sessions/${session.id}`;
+    const detail = await runtime.dispatchFetch(url('alpha', consolePath));
+    assert.equal(detail.status, 200);
+    const body = await detail.json() as {runs: {outputText?: string; status: string}[]};
+    assert.equal(body.runs[0]?.status, 'completed');
+    assert.equal(body.runs[0]?.outputText, `Tenant: ${tenantId('alpha')}`);
+    const history = await runtime.dispatchFetch(url('alpha', `${consolePath}/events`));
+    assert.equal(history.status, 200);
+    assert.deepEqual(await history.json(), allEvents);
 
     // 5. Reject unsafe callbackUrl (SSRF guard).
     await assert.rejects(

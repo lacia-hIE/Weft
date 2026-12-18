@@ -25,7 +25,6 @@ export const createSessionSchema = z.object({
   }).strict().optional(),
   sandboxId: resourceIdSchema.optional(),
   cwd: z.string().trim().min(1).max(2048).optional(),
-  visibility: sessionVisibilitySchema.default('headless'),
   persona: z.string().max(4000).optional(),
   engine: runtimeEngineConfigSchema.optional(),
   metadata: runtimeMetadataSchema.optional(),

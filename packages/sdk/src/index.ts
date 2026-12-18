@@ -692,7 +692,6 @@ export class Weft {
       agent?: { id: string; revision?: number };
       sandboxId?: string;
       cwd?: string;
-      visibility?: SessionVisibility;
       persona?: string;
       engine?: RuntimeEngineConfig;
       metadata?: Record<string, string>;
@@ -704,8 +703,10 @@ export class Weft {
       const res = await this.requestJson<{ session: RuntimeSessionRecord }>('GET', `/api/v1/sessions/${encodeURIComponent(sessionId)}`);
       return new SessionHandle(this, res.session);
     },
-    list: async (): Promise<RuntimeSessionRecord[]> =>
-      (await this.requestJson<{ sessions: RuntimeSessionRecord[] }>('GET', '/api/v1/sessions')).sessions,
+    list: async (filter: { visibility?: SessionVisibility } = {}): Promise<RuntimeSessionRecord[]> => {
+      const suffix = filter.visibility === undefined ? '' : `?visibility=${encodeURIComponent(filter.visibility)}`;
+      return (await this.requestJson<{ sessions: RuntimeSessionRecord[] }>('GET', `/api/v1/sessions${suffix}`)).sessions;
+    },
   };
 
   readonly runs = {

@@ -1,4 +1,5 @@
 import type { ControlScope } from '../../../packages/control-plane/src/contracts.ts';
+import { id as resourceIdSchema } from '../../../packages/control-plane/src/contracts.ts';
 import { z } from 'zod';
 import {passiveNativeStream} from '../../../packages/harness-runtime/src/stream-carrier.ts';
 import { SessionId } from '@deepseek-ai/dsh-session';
@@ -76,6 +77,31 @@ async function cachedRoot(owner: ControlScope, control: ReturnType<typeof contro
 
 export async function handleNativeRequest(request: Request, env: Env, principal: Principal, environmentId?: string): Promise<Response | undefined> {
   const pathname = new URL(request.url).pathname;
+  const runtimeSessions = /^\/v1\/tenants\/([^/]+)\/native\/runtime-sessions(?:\/([^/]+)(\/events)?)?$/.exec(pathname);
+  if (runtimeSessions) {
+    if (runtimeSessions[1] !== principal.tenantId) throw new HttpError(403, 'Tenant access denied');
+    const headers = {'cache-control': 'private, no-store'};
+    if (request.method !== 'GET') return new Response(null, {status: 405, headers: {...headers, allow: 'GET'}});
+    const owner = controlScope(principal.tenantId, environmentId);
+    const control = controlFor(env, owner);
+    const sessionId = runtimeSessions[2];
+    if (sessionId === undefined) {
+      return Response.json({sessions: await control.runtimeSessionList(owner, undefined, 'headless')}, {headers});
+    }
+    if (!resourceIdSchema.safeParse(sessionId).success) throw new HttpError(400, 'Invalid session identity');
+    const session = await control.runtimeSessionGet(owner, sessionId);
+    if (!session || session.visibility === 'workbench') throw new HttpError(404, 'Headless session not found');
+    if (runtimeSessions[3]) {
+      const after = new URL(request.url).searchParams.get('afterSeq') ?? '-1';
+      if (!/^(-1|0|[1-9]\d{0,15})$/.test(after) || !Number.isSafeInteger(Number(after))) throw new HttpError(400, 'Invalid event cursor');
+      const scope = {...owner, sessionId};
+      const response = await env.SESSIONS.getByName(sessionAddress(scope)).runtimeEvents(scope, Number(after));
+      const history = await response.json() as {events: unknown[]; lastSeq: number};
+      return Response.json({sessionId, ...history}, {headers});
+    }
+    const runs = await control.runtimeRunList(owner, sessionId);
+    return Response.json({session, runs}, {headers});
+  }
   const javascript = /^\/v1\/tenants\/([^/]+)\/native\/javascript-tasks$/.exec(pathname);
   if (javascript) {
     if (javascript[1] !== principal.tenantId) throw new HttpError(403, 'Tenant access denied');

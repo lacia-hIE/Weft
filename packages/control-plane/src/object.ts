@@ -13,6 +13,7 @@ import {
 import type {
   RuntimeRunRecord,
   RuntimeSessionRecord,
+  SessionVisibility,
 } from '../../runtime-protocol/src/index.ts';
 import {LocalHostRelay,LOCAL_PROTOCOL,newKey,hashKey} from '../../local-host/src/relay.ts';
 import {
@@ -2012,21 +2013,24 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
       .toArray()[0];
     return row ? (JSON.parse(row.document) as RuntimeSessionRecord) : undefined;
   }
-  async runtimeSessionList(tenantId: ControlScope, endUserId?: string): Promise<RuntimeSessionRecord[]> {
+  async runtimeSessionList(tenantId: ControlScope, endUserId?: string, visibility?: SessionVisibility): Promise<RuntimeSessionRecord[]> {
     this.scope(tenantId);
     this.ensureRuntimeTables();
-    const rows = endUserId
-      ? this.ctx.storage.sql
-          .exec<{ document: string }>(
-            'SELECT document FROM weft_runtime_sessions WHERE end_user_id=? ORDER BY updated_at DESC LIMIT 200',
-            endUserId,
-          )
-          .toArray()
-      : this.ctx.storage.sql
-          .exec<{ document: string }>(
-            'SELECT document FROM weft_runtime_sessions ORDER BY updated_at DESC LIMIT 200',
-          )
-          .toArray();
+    const conditions: string[] = [];
+    const bindings: string[] = [];
+    if (endUserId) {
+      conditions.push('end_user_id=?');
+      bindings.push(endUserId);
+    }
+    if (visibility) {
+      conditions.push("COALESCE(json_extract(document, '$.visibility'), 'headless')=?");
+      bindings.push(visibility);
+    }
+    const where = conditions.length ? ` WHERE ${conditions.join(' AND ')}` : '';
+    const rows = this.ctx.storage.sql.exec<{ document: string }>(
+      `SELECT document FROM weft_runtime_sessions${where} ORDER BY updated_at DESC LIMIT 200`,
+      ...bindings,
+    ).toArray();
     return rows.map(row => JSON.parse(row.document) as RuntimeSessionRecord);
   }
   async runtimeSessionTouch(

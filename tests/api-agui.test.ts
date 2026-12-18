@@ -157,7 +157,7 @@ test('InterruptRegistry and AgUiRunEncoder coordinate approvals, questions, JSON
   await assert.rejects(() => abortPromise, /cancelled/i);
 });
 
-test('SDK sessions with visibility="workbench" and custom cwd appear in the Web workbench sidebar and stream AG-UI v1', async () => {
+test('SDK sessions default to headless, support custom cwd and stream AG-UI v1', async () => {
   const runtime = createRuntime();
   try {
     const apiKey = await createTestApiKey(runtime, [
@@ -167,29 +167,44 @@ test('SDK sessions with visibility="workbench" and custom cwd appear in the Web 
     ]);
     const weft = sdkFor(runtime, apiKey);
 
-    // Reject path traversal cwd and ACP + workbench combination
+    // Reject path traversal and the removed creation parameter.
     await assert.rejects(
-      () => weft.sessions.create({ cwd: '../../etc', visibility: 'workbench' }),
+      () => weft.sessions.create({ cwd: '../../etc' }),
       (error: unknown) => error instanceof WeftApiError && error.status === 400 && error.code === 'INVALID_REQUEST',
     );
     await assert.rejects(
-      () => weft.sessions.create({
-        visibility: 'workbench',
-        engine: { type: 'acp', command: ['echo'], permissionPolicy: 'ask' },
-      }),
+      () => weft.sessions.create({visibility: 'workbench'} as never),
       (error: unknown) => error instanceof WeftApiError && error.status === 400 && error.code === 'INVALID_REQUEST',
     );
 
     const session = await weft.sessions.create({
-      title: 'Workbench API Session',
+      title: 'SDK Session with custom cwd',
       cwd: '/workspace/my-project',
-      visibility: 'workbench',
     });
-    assert.equal(session.record.visibility, 'workbench');
+    assert.equal(session.record.visibility, 'headless');
     assert.equal(session.record.cwd, '/workspace/my-project');
-    assert.equal(session.record.sandboxId, 'default');
 
-    // Verify the session immediately appears in the Web Workbench native session list!
+    const headless = await weft.sessions.create({title: 'Default API Session'});
+    assert.equal(headless.record.visibility, 'headless');
+    assert.deepEqual(await weft.sessions.list({visibility: 'workbench'}), []);
+    assert.deepEqual(new Set((await weft.sessions.list({visibility: 'headless'})).map(row => row.id)), new Set([headless.id, session.id]));
+    assert.equal((await weft.sessions.list()).length, 2);
+    await assert.rejects(
+      () => weft.sessions.list({visibility: 'unknown' as never}),
+      (error: unknown) => error instanceof WeftApiError && error.status === 400,
+    );
+    const headlessPath = `/v1/tenants/${tenantId('alpha')}/native/runtime-sessions`;
+    const headlessList = await runtime.dispatchFetch(url('alpha', headlessPath));
+    assert.equal(headlessList.status, 200);
+    assert.deepEqual(new Set((await headlessList.json() as {sessions: {id: string}[]}).sessions.map(row => row.id)), new Set([headless.id, session.id]));
+    const detail = await runtime.dispatchFetch(url('alpha', `${headlessPath}/${headless.id}`));
+    assert.equal(detail.status, 200);
+    assert.deepEqual((await detail.json() as {runs: unknown[]}).runs, []);
+    assert.equal((await runtime.dispatchFetch(url('alpha', `${headlessPath}/missing-session`))).status, 404);
+    assert.equal((await runtime.dispatchFetch(url('beta', `${headlessPath}/${headless.id}`))).status, 403);
+    assert.equal((await runtime.dispatchFetch(url('alpha', `${headlessPath}/${headless.id}`), {method: 'POST'})).status, 405);
+
+    // Only the read-only headless list contains SDK sessions.
     const listRes = await runtime.dispatchFetch(
       url('alpha', `/v1/tenants/${tenantId('alpha')}/native/api/session/list`),
       {
@@ -216,15 +231,13 @@ test('SDK sessions with visibility="workbench" and custom cwd appear in the Web 
         };
       };
     };
-    const nativeItem = listBody.result?.value?.items?.find(item => item.sessionId === session.id);
-    assert.ok(nativeItem, `expected session ${session.id} in native workbench list: ${JSON.stringify(listBody)}`);
-    assert.equal(nativeItem.cwd, '/workspace/my-project');
-    assert.equal(nativeItem.projections?.values?.workingDirectory, '/workspace/my-project');
-    assert.equal(nativeItem.projections?.values?.title, 'Workbench API Session');
+    assert.equal(listBody.result?.ok, true, JSON.stringify(listBody));
+    assert.ok(!listBody.result?.value?.items?.some(item => item.sessionId === headless.id));
+    assert.ok(!listBody.result?.value?.items?.some(item => item.sessionId === session.id));
 
-    // Run a turn over AG-UI v1 against the workbench session
+    // Run a turn over AG-UI v1 against the default headless session.
     const events: AgUiEvent[] = [];
-    for await (const ev of session.runAgUi('WEFT_REASONING_SIGNATURE_FIXTURE')) {
+    for await (const ev of headless.runAgUi('WEFT_REASONING_SIGNATURE_FIXTURE')) {
       events.push(ev);
     }
     const types = events.map(e => e.type);

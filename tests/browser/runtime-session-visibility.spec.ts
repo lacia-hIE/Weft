@@ -1,0 +1,51 @@
+import {test, expect} from '@playwright/test';
+import {compose} from './compose.ts';
+
+test('the Workbench visibility selector opens headless SDK sessions in read-only mode', async ({page, request}) => {
+  const {tenantId} = await (await request.get('/v1/me')).json() as {tenantId: string};
+  const environment = `visibility-${crypto.randomUUID().slice(0, 8)}`;
+  const base = `/v1/tenants/${tenantId}/environments/${environment}`;
+  expect((await request.post(`/v1/tenants/${tenantId}/environments`, {data: {id: environment, name: environment}})).status()).toBe(201);
+  const key = await request.post(`${base}/api-keys`, {data: {name: 'visibility', scopes: ['sessions:read', 'sessions:write', 'sessions:run']}});
+  expect(key.status()).toBe(201);
+  const {token} = await key.json();
+  const headers = {authorization: `Bearer ${token}`};
+  const created = await request.post('/api/v1/sessions', {headers, data: {title: 'Headless SDK session'}});
+  expect(created.status()).toBe(201);
+  const {session: headless} = await created.json();
+  expect(headless.visibility).toBe('headless');
+  const response = await request.post(`/api/v1/sessions/${headless.id}/runs`, {headers, data: {input: 'Read-only message'}});
+  expect(response.status()).toBe(202);
+  const {run} = await response.json();
+  await expect.poll(async () => (await (await request.get(`/api/v1/runs/${run.id}`, {headers})).json()).run.status, {timeout: 45_000}).toBe('completed');
+
+  await page.goto(`/agents/${environment}`);
+  await page.getByRole('button', {name: 'Continue', exact: true}).click({timeout: 45_000});
+  await compose(page, 'Normal message');
+  await page.getByRole('button', {name: 'Send message', exact: true}).click();
+  await expect(page.getByText(`Tenant: ${tenantId}`, {exact: true})).toBeVisible({timeout: 45_000});
+  const rpc = async (method: string, args: unknown) => {
+    const {result} = await (await request.post(`${base}/native/api/${method}`, {data: {type: 'client-request', rpcId: crypto.randomUUID(), method, payload: {args}}})).json();
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    return result.value;
+  };
+  const {items} = await rpc('session/list', {_request: {}});
+  const workbench = items.find((item: {blank: boolean}) => !item.blank).sessionId;
+  await rpc('session/rename', {request: {sessionId: workbench, title: 'Workbench session'}});
+  const visibility = page.getByRole('combobox', {name: 'Visibility'});
+  await expect(visibility).toHaveValue('workbench');
+  await expect(page.getByRole('treeitem', {name: /Workbench session/})).toBeVisible();
+  await visibility.selectOption('headless');
+  await expect(page.getByRole('treeitem', {name: /Workbench session/})).toHaveCount(0);
+  await page.getByRole('button', {name: /Headless SDK session/}).click();
+  const detail = page.getByRole('dialog', {name: 'Headless SDK session'});
+  await expect(detail.getByText('Read-only message', {exact: true})).toBeVisible();
+  await expect(detail.getByText(`Tenant: ${tenantId}`, {exact: true})).toBeVisible();
+  await expect(detail.locator('[contenteditable=true]')).toHaveCount(0);
+  await detail.getByRole('button', {name: 'Event log'}).click();
+  await expect(detail.getByText('message.completed', {exact: true}).first()).toBeVisible();
+  await detail.getByRole('button', {name: 'Close'}).click();
+  await visibility.selectOption('workbench');
+  await expect(page.getByRole('treeitem', {name: /Workbench session/})).toBeVisible();
+  await expect(page.getByRole('button', {name: /Headless SDK session/})).toHaveCount(0);
+});
