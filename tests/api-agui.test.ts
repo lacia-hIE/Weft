@@ -204,7 +204,7 @@ test('SDK sessions default to headless, support custom cwd and stream AG-UI v1',
     assert.equal((await runtime.dispatchFetch(url('beta', `${headlessPath}/${headless.id}`))).status, 403);
     assert.equal((await runtime.dispatchFetch(url('alpha', `${headlessPath}/${headless.id}`), {method: 'POST'})).status, 405);
 
-    // Only the read-only headless list contains SDK sessions.
+    // SDK sessions join the native catalogue when the owner requests it.
     const listRes = await runtime.dispatchFetch(
       url('alpha', `/v1/tenants/${tenantId('alpha')}/native/api/session/list`),
       {
@@ -235,7 +235,19 @@ test('SDK sessions default to headless, support custom cwd and stream AG-UI v1',
     assert.ok(!listBody.result?.value?.items?.some(item => item.sessionId === headless.id));
     assert.ok(!listBody.result?.value?.items?.some(item => item.sessionId === session.id));
 
-    // Run a turn over AG-UI v1 against the default headless session.
+    const adoption = await runtime.dispatchFetch(url('alpha', headlessPath), {method: 'POST', headers: {origin: 'http://alpha.local'}});
+    assert.equal(adoption.status, 200, await adoption.clone().text());
+    assert.deepEqual(new Set((await adoption.json() as {nativeIds: string[]}).nativeIds), new Set([headless.id, session.id]));
+    const nativeList = await runtime.dispatchFetch(url('alpha', `/v1/tenants/${tenantId('alpha')}/native/api/session/list`), {
+      method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({type: 'client-request', rpcId: crypto.randomUUID(), method: 'session/list', payload: {args: {_request: {}}}}),
+    });
+    const nativeBody = await nativeList.json() as typeof listBody;
+    assert.equal(nativeBody.result?.ok, true, JSON.stringify(nativeBody));
+    assert.ok(nativeBody.result?.value?.items?.some(item => item.sessionId === headless.id));
+    assert.equal(nativeBody.result?.value?.items?.find(item => item.sessionId === session.id)?.cwd, '/workspace/my-project');
+    assert.equal((await weft.sessions.get(headless.id)).record.visibility, 'headless');
+
+    // The SDK still runs the adopted session over AG-UI v1.
     const events: AgUiEvent[] = [];
     for await (const ev of headless.runAgUi('WEFT_REASONING_SIGNATURE_FIXTURE')) {
       events.push(ev);

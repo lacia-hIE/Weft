@@ -1,10 +1,11 @@
-import {useEffect, useState} from 'react';
+import {useCallback, useEffect, useState} from 'react';
 import {Modal, Button} from '@deepseek-ai/dsh-client-ui-primitives/client';
+import type {SessionListState, SessionSummary} from '@deepseek-ai/dsh-api-session-controller/client';
 import type {RuntimeSessionRecord, RuntimeRunRecord, RuntimeEvent, SessionVisibility} from '../../../../packages/runtime-protocol/src/contracts.ts';
 import './runtime-sessions.css';
 
-const zh = {visibility: '可见性', workbench: 'Workbench（工作台）', headless: 'Headless（只读）', loading: '正在加载…', empty: '暂无 Headless 会话', noMatches: '无匹配会话', untitled: '未命名会话', close: '关闭', readOnly: 'Headless 会话 · 只读', runs: '运行记录', noRuns: '暂无运行记录', input: '输入', output: '输出', events: '事件日志', more: '加载更多事件', noEvents: '暂无事件', failed: '加载失败', refresh: '刷新', status: {queued: '排队中', running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消'}};
-const en: typeof zh = {visibility: 'Visibility', workbench: 'Workbench', headless: 'Headless (read-only)', loading: 'Loading…', empty: 'No headless sessions', noMatches: 'No matching sessions', untitled: 'Untitled session', close: 'Close', readOnly: 'Headless session · Read-only', runs: 'Runs', noRuns: 'No runs yet', input: 'Input', output: 'Output', events: 'Event log', more: 'Load more events', noEvents: 'No events yet', failed: 'Unable to load', refresh: 'Refresh', status: {queued: 'Queued', running: 'Running', completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled'}};
+const zh = {visibility: '可见性', workbench: 'Workbench（工作台）', headless: 'Headless（SDK）', loading: '正在加载…', independent: '独立运行会话', untitled: '未命名会话', close: '关闭', readOnly: 'Headless 会话 · 只读', runs: '运行记录', noRuns: '暂无运行记录', input: '输入', output: '输出', events: '事件日志', more: '加载更多事件', noEvents: '暂无事件', failed: '加载失败', refresh: '刷新', status: {queued: '排队中', running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消'}};
+const en: typeof zh = {visibility: 'Visibility', workbench: 'Workbench', headless: 'Headless (SDK)', loading: 'Loading…', independent: 'Independent sessions', untitled: 'Untitled session', close: 'Close', readOnly: 'Headless session · Read-only', runs: 'Runs', noRuns: 'No runs yet', input: 'Input', output: 'Output', events: 'Event log', more: 'Load more events', noEvents: 'No events yet', failed: 'Unable to load', refresh: 'Refresh', status: {queued: 'Queued', running: 'Running', completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled'}};
 type Copy = typeof zh;
 const storageKey = 'weft.sessionVisibility';
 
@@ -13,40 +14,36 @@ export function useRuntimeVisibility() {
     try {return localStorage.getItem(storageKey) === 'headless' ? 'headless' : 'workbench';}
     catch {return 'workbench';}
   });
-  const select = (value: SessionVisibility) => {
+  const select = useCallback((value: SessionVisibility) => {
     setVisibility(value);
     try {localStorage.setItem(storageKey, value);} catch { /* Persistence is optional. */ }
-  };
+  }, []);
   return [visibility, select] as const;
 }
 
-export function RuntimeVisibilitySelect({visibility, select, chinese}: {visibility: SessionVisibility; select(value: SessionVisibility): void; chinese: boolean}) {
-  const t = chinese ? zh : en;
-  return <label className="weft-runtime-visibility">
-    <span>{t.visibility}</span>
-    <select aria-label={t.visibility} value={visibility} onChange={event => select(event.target.value === 'headless' ? 'headless' : 'workbench')}>
-      <option value="workbench">{t.workbench}</option>
-      <option value="headless">{t.headless}</option>
-    </select>
-  </label>;
+export type {SessionVisibility};
+
+export function runtimeVisibilityLabels(chinese: boolean) {
+  return chinese ? zh : en;
 }
 
-async function read<T>(path: string, signal: AbortSignal): Promise<T> {
-  const response = await fetch(new URL(path, document.baseURI), {signal});
+async function read<T>(path: string, signal: AbortSignal, method = 'GET'): Promise<T> {
+  const response = await fetch(new URL(path, document.baseURI), {signal, method});
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return await response.json() as T;
 }
 
-function usePolling<T>(path: string) {
+function usePolling<T>(path: string, method = 'GET') {
   const [data, setData] = useState<T>();
+  const [loadedMethod, setLoadedMethod] = useState<string>();
   const [error, setError] = useState(false);
   useEffect(() => {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function load() {
       try {
-        const next = await read<T>(path, abort.signal);
-        if (!abort.signal.aborted) {setData(next); setError(false);}
+        const next = await read<T>(path, abort.signal, method);
+        if (!abort.signal.aborted) {setData(next); setLoadedMethod(method); setError(false);}
       } catch {
         if (!abort.signal.aborted) setError(true);
       } finally {
@@ -55,24 +52,49 @@ function usePolling<T>(path: string) {
     }
     void load();
     return () => {abort.abort(); clearTimeout(timer);};
-  }, [path]);
-  return {data, error};
+  }, [path, method]);
+  return {data, error, ready: loadedMethod === method};
+}
+
+export function useRuntimeSessions(visibility: SessionVisibility) {
+  return usePolling<{sessions: RuntimeSessionRecord[]; nativeIds: string[]; independentIds: string[]; pendingIds: string[]}>('runtime-sessions', visibility === 'headless' ? 'POST' : 'GET');
+}
+
+/** Filter only the sidebar projection; the native client continues to own every active Session. */
+export function filterRuntimeSessions(list: SessionListState, visibility: SessionVisibility, nativeIds: readonly string[] = []): SessionListState {
+  const sdk = new Set(nativeIds);
+  const belongs = (summary: SessionSummary): boolean => {
+    let root = summary;
+    const seen = new Set<string>();
+    while ((root.origin === 'subagent' || root.origin === 'side') && root.parentId && !seen.has(root.id)) {
+      seen.add(root.id);
+      const parent = list.byId[root.parentId];
+      if (!parent) break;
+      root = parent;
+    }
+    return sdk.has(root.id) === (visibility === 'headless');
+  };
+  const byId = Object.fromEntries(Object.entries(list.byId).filter(([, summary]) => belongs(summary))) as SessionListState['byId'];
+  return {...list, byId, ids: list.ids.filter(id => byId[id] !== undefined)};
 }
 
 function displayTitle(session: RuntimeSessionRecord, t: Copy) {
   return session.title || `${t.untitled} · ${session.id}`;
 }
 
-export function HeadlessSessionList({query, chinese}: {query: string; chinese: boolean}) {
+export function HeadlessSessionList({query, chinese, runtime}: {query: string; chinese: boolean; runtime: ReturnType<typeof useRuntimeSessions>}) {
   const t = chinese ? zh : en;
-  const {data, error} = usePolling<{sessions: RuntimeSessionRecord[]}>('runtime-sessions');
+  const {data, error, ready} = runtime;
   const [selected, setSelected] = useState<RuntimeSessionRecord>();
   const needle = query.toLocaleLowerCase();
-  const sessions = data?.sessions.filter(session => `${session.title ?? ''} ${session.id}`.toLocaleLowerCase().includes(needle));
+  const independentIds = new Set(data?.independentIds);
+  const sessions = ready ? data?.sessions.filter(session => independentIds.has(session.id) && `${session.title ?? ''} ${session.id}`.toLocaleLowerCase().includes(needle)) : undefined;
+  const pending = !ready || !!data?.pendingIds.length;
+  if (!pending && !error && !selected && !sessions?.length) return null;
   return <div className="weft-runtime-sessions">
     {error && <p role="alert">{t.failed}</p>}
-    {!data && !error && <p role="status">{t.loading}</p>}
-    {sessions?.length === 0 && <p>{query ? t.noMatches : t.empty}</p>}
+    {pending && !error && <p role="status">{t.loading}</p>}
+    {!!sessions?.length && <p>{t.independent}</p>}
     {sessions?.map(session => <button className="weft-runtime-session-row" type="button" key={session.id} onClick={() => setSelected(session)}>
       <span>{displayTitle(session, t)}</span>
       <small>{new Date(session.updatedAt).toLocaleString()}</small>

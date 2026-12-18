@@ -13,7 +13,7 @@ import type { EnvironmentModels } from '../../../packages/native-models/src/inde
 import type { Env } from './index.ts';
 import { controlFor, NATIVE_FORWARDED_EVENTS, NATIVE_WATERFALLS } from '../../../packages/control-plane/src/object.ts';
 import type { ControlScope } from '../../../packages/control-plane/src/contracts.ts';
-import { forwardNativeWaterfalls } from '../../../packages/harness-runtime/src/remote-waterfalls.ts';
+import { forwardNativeWaterfalls, type WaterfallTransport } from '../../../packages/harness-runtime/src/remote-waterfalls.ts';
 import { setRemoteReceiver } from '../../../packages/harness-runtime/src/remote-dispatch.ts';
 import { mountNativeSchedule } from '../../../packages/native-schedule/src/index.ts';
 import { EnvironmentSessionPersistence } from '../../../packages/native-query/src/persistence.ts';
@@ -22,15 +22,15 @@ import { sessionReadPorts } from '../../../packages/native-query/src/ports.ts';
 import { sessionAddress, type SessionScope } from '../../../packages/tenant/src/index.ts';
 
 /** Remote Events the native root sends to the environment's clients: waterfalls and root notifications. */
-export function forwardNativeNotifications(ctx: Context, env: Env, owner: ControlScope, live: () => boolean): void {
+export function forwardNativeNotifications(ctx: Context, env: Env, owner: ControlScope, live: () => boolean, transport?: WaterfallTransport): void {
   const control = () => controlFor(env, owner);
   forwardNativeWaterfalls(ctx, NATIVE_WATERFALLS, {
     forward: async (eventId, event, agentId, request) => {
       // A background answerer reads provenance and question state from the durable Session.
       await ctx.sessionPersistence.flush();
-      return control().nativeEventWaterfall(owner, eventId, event, agentId, request);
+      return transport ? transport.forward(eventId, event, agentId, request) : control().nativeEventWaterfall(owner, eventId, event, agentId, request);
     },
-    cancel: eventId => control().nativeEventWaterfallCancel(owner, eventId),
+    cancel: eventId => transport ? transport.cancel(eventId) : control().nativeEventWaterfallCancel(owner, eventId),
   });
   // Registrations while the host opens are not changes a connected client has seen.
   for (const event of NATIVE_FORWARDED_EVENTS) ctx.on(event, (...args: unknown[]) => {

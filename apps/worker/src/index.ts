@@ -29,9 +29,12 @@ import {
   type RuntimeEngineConfig,
   type RuntimeEvent,
   type RuntimeRunRecord,
+  type RuntimeSessionRecord,
   type RuntimeUsage,
   type SessionVisibility,
 } from '../../../packages/runtime-protocol/src/index.ts';
+import {RUNTIME_STATE_EVENTS, summarizeInterrupt, type WeftRuntimeBridgeOptions} from '../../../packages/runtime-protocol/src/bridge-plugin.ts';
+import type {WaterfallOutcome} from '../../../packages/harness-runtime/src/remote-waterfalls.ts';
 import {
   ProcessServiceAcpTransport,
   createWorkspaceAcpHost,
@@ -93,7 +96,7 @@ import { nativePluginFsMethods } from '../../../packages/native-plugins/src/prot
 import { turnFailure, ModelConfigurationError, type ModelEnvironment, type TurnFailure } from '../../../packages/model-provider/src/index.ts';
 import type { RuntimeOptions } from '../../../packages/harness-runtime/src/runtime.ts';
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol';
-import { initializeSessionStorage, SqliteSessionPersistence, readSessionSnapshot, readSessionMetadata, readSessionEventPage } from '../../../packages/session-persistence-do/src/index.ts';
+import { initializeSessionStorage, SqliteSessionPersistence, readSessionSnapshot, readSessionMetadata, readSessionEventPage, adoptSessionHeader } from '../../../packages/session-persistence-do/src/index.ts';
 import { authenticateAccess, sessionAddress, scopeSchema, type SessionScope } from '../../../packages/tenant/src/index.ts';
 import {authenticateAccessAssertion, AccessAssertionUnavailable} from '../../../packages/tenant/src/access-assertion.ts';
 import {subagentRemote, type SubagentEndpoint} from '../../../packages/native-subagents/src/protocol.ts';
@@ -286,6 +289,8 @@ export class SessionDO extends DurableObject<Env> {
   }
   private tail: Promise<void> = Promise.resolve();
   private readonly requests = new Map<string, AbortController>();
+  private nativeAdoption: Promise<'native' | 'pending' | 'independent'> | undefined;
+  private nativeSdkRun: Pick<WeftRuntimeBridgeOptions, 'runId' | 'onInterruptRaised' | 'onStateChange'> | undefined;
   private readonly interrupts = new InterruptRegistry();
   private readonly interruptListeners = new Map<string, (interruptId: string, resolution: unknown) => void>();
   private readonly nativeTurnObservers = new Set<{
@@ -305,9 +310,12 @@ export class SessionDO extends DurableObject<Env> {
       if (!stored || stored.presentation !== 1 || !stored.agent_document) throw new RemoteError('session/not-found', 'Native Session not found', {sessionId: SessionId(scope.sessionId)});
       const profile = JSON.parse(stored.agent_document) as AgentRevision;
       if (!supportsAgentRuntime(profile.upstream)) throw new Error('Agent runtime revision unavailable');
-      const runtime = await sessionRuntime(this.observedEnvironment(scope), this.ctx.storage, scope, profile, stored.workspace_id, profile.spec.persona, true, await this.getReader(), {}, this.nativeCwd(scope.sessionId), false);
-      const seed=this.webhookSeed();if(seed)runtime.options.model={provider:seed.selection.provider,model:seed.selection.model,...(seed.request.model?.maxTokens===undefined?{}:{maxTokens:seed.request.model.maxTokens})};
       const owner = controlScope(scope.tenantId, scope.environmentId);
+      const runtime = await sessionRuntime(this.observedEnvironment(scope), this.ctx.storage, scope, profile, stored.workspace_id, profile.spec.persona, true, await this.getReader(), {waterfallTransport: {
+        forward: (eventId, event, agentId, request) => this.forwardRuntimeWaterfall(scope, eventId, event, agentId, request),
+        cancel: async eventId => {this.interrupts.cancel(eventId); await controlFor(this.env, owner).nativeEventWaterfallCancel(owner, eventId);},
+      }}, this.nativeCwd(scope.sessionId), false);
+      const seed=this.webhookSeed();if(seed)runtime.options.model={provider:seed.selection.provider,model:seed.selection.model,...(seed.request.model?.maxTokens===undefined?{}:{maxTokens:seed.request.model.maxTokens})};
       const pluginsReady = Promise.withResolvers<void>();
       let packageTurn: string | undefined;
       const questionCalls = new Set<string>();
@@ -337,6 +345,7 @@ export class SessionDO extends DurableObject<Env> {
         if (turn !== packageTurn) {await this.installedPackages?.reconcile(); packageTurn = turn;}
       }, mountTools: async ctx => {
         await runtime.options.mountTools?.(ctx);
+        for (const name of RUNTIME_STATE_EVENTS) ctx.on(name as never, ((...args: unknown[]) => this.nativeSdkRun?.onStateChange?.(name, structuredClone(args))) as never);
         await NativePlugins.mount(ctx, {
           state: this.ctx, ...(this.env.LOADER ? {loader: this.env.LOADER} : {}), scope, allowAuthoring: profile.spec.allowClientPlugins,
           capability: (pluginId, runId) => {
@@ -385,7 +394,9 @@ export class SessionDO extends DurableObject<Env> {
   private async notifyTurnEnded(scope: SessionScope, seq: number): Promise<void> {
     await this.nativeHost?.ctx.get('sessionPersistence')?.flush();
     const owner = controlScope(scope.tenantId, scope.environmentId);
-    await controlFor(this.env, owner).nativeSessionTurnEnded(owner, scope.sessionId, seq);
+    const control = controlFor(this.env, owner);
+    await control.nativeSessionTurnEnded(owner, scope.sessionId, seq);
+    if (this.hasRuntimeNativeAdoption()) await control.runtimeSessionTouch(owner, scope.sessionId, {updatedAt: new Date().toISOString()});
   }
   private async notifyQuestionChanged(scope: SessionScope): Promise<void> {
     await this.nativeHost?.ctx.get('sessionPersistence')?.flush();
@@ -469,6 +480,7 @@ export class SessionDO extends DurableObject<Env> {
     initializeSessionStorage(ctx.storage);
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS weft_webhook_bootstrap (id INTEGER PRIMARY KEY CHECK(id=1),seed TEXT NOT NULL)');
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS weft_session_config (id INTEGER PRIMARY KEY CHECK(id=1), workspace_id TEXT, agent_document TEXT, presentation INTEGER NOT NULL DEFAULT 0)');
+    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS weft_runtime_native_adoption (id INTEGER PRIMARY KEY CHECK(id=1), workspace_id TEXT NOT NULL) STRICT');
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS weft_pending_preset (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL)');
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS weft_acp_state (id INTEGER PRIMARY KEY CHECK(id=1), acp_session_id TEXT, agent_name TEXT, updated_at TEXT NOT NULL) STRICT');
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS weft_acp_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, created_at TEXT NOT NULL, event_json TEXT NOT NULL) STRICT');
@@ -593,14 +605,39 @@ export class SessionDO extends DurableObject<Env> {
     });
   }
 
+  /** A Runtime API turn may be answered by either the SDK or the native browser. */
+  private async forwardRuntimeWaterfall(scope: SessionScope, eventId: string, event: string, agentId: string, request: Record<string, unknown>): Promise<WaterfallOutcome> {
+    const owner = controlScope(scope.tenantId, scope.environmentId);
+    const control = controlFor(this.env, owner);
+    const browser = control.nativeEventWaterfall(owner, eventId, event, agentId, request);
+    const run = this.nativeSdkRun;
+    if (!run || (event !== 'approval/request' && event !== 'user-questions/request')) return browser;
+    const sdk = this.interrupts.wait({id: eventId, runId: run.runId, kind: event === 'approval/request' ? 'approval' : 'question', event, summary: summarizeInterrupt(event, request), payload: request}, undefined, run.onInterruptRaised).then<WaterfallOutcome, WaterfallOutcome>(
+      value => ({kind: 'result', value}),
+      error => ({kind: 'rejected', error: {name: error instanceof Error ? error.name : 'Error', message: error instanceof Error ? error.message : String(error)}}),
+    );
+    try {
+      return await Promise.race([sdk, browser.then(outcome => {
+        if (outcome.kind === 'next') return sdk;
+        if (outcome.kind === 'result') this.interruptListeners.get(run.runId)?.(eventId, outcome.value);
+        return outcome;
+      })]);
+    } finally {
+      this.interrupts.cancel(eventId);
+      await control.nativeEventWaterfallCancel(owner, eventId).catch(() => {});
+    }
+  }
+
   private async executeWorkbenchRun(
     input: SessionScope,
     text: string,
     requestId: string,
-    hooks: Pick<RuntimeOptions, 'onEvent' | 'onFrame'> = {},
+    hooks: Pick<RuntimeOptions, 'onEvent' | 'onFrame'> & Pick<WeftRuntimeBridgeOptions, 'onInterruptRaised' | 'onStateChange'> = {},
     modelOverride?: RunModelOverride,
+    workspaceId?: string,
   ): Promise<TurnResult> {
     const scope = this.assertScope(input);
+    if (workspaceId && workspaceId !== 'default') return {ok: false, requestId, error: {code: 'WORKSPACE_MISMATCH', message: 'Native sessions use the environment workspace', status: 409}};
     if (this.requests.has(requestId)) return { ok: false, requestId, error: { code: 'REQUEST_ACTIVE', message: 'Request is already active', status: 409 } };
     if (this.requests.size >= 32) return { ok: false, requestId, error: { code: 'SESSION_BUSY', message: 'Session queue is full', status: 429 } };
     const controller = new AbortController();
@@ -608,6 +645,8 @@ export class SessionDO extends DurableObject<Env> {
     try {
       const host = await this.getNativeHost(scope);
       return await this.exclusive(async (): Promise<TurnResult> => {
+        await host.whenIdle();
+        controller.signal.throwIfAborted();
         const observer = {
           ...(hooks.onEvent ? { onEvent: hooks.onEvent } : {}),
           ...(hooks.onFrame ? { onFrame: hooks.onFrame } : {}),
@@ -615,6 +654,7 @@ export class SessionDO extends DurableObject<Env> {
         const onAbort = () => { host.cancel(); };
         controller.signal.addEventListener('abort', onAbort, { once: true });
         this.nativeTurnObservers.add(observer);
+        this.nativeSdkRun = {runId: requestId, ...(hooks.onInterruptRaised ? {onInterruptRaised: hooks.onInterruptRaised} : {}), ...(hooks.onStateChange ? {onStateChange: hooks.onStateChange} : {})};
         try {
           controller.signal.throwIfAborted();
           if (modelOverride) {
@@ -657,8 +697,11 @@ export class SessionDO extends DurableObject<Env> {
         } finally {
           controller.signal.removeEventListener('abort', onAbort);
           this.nativeTurnObservers.delete(observer);
+          this.nativeSdkRun = undefined;
         }
       });
+    } catch (error) {
+      return {ok: false, requestId, error: controller.signal.aborted ? (controller.signal.reason as TurnFailure) : turnFailure(error)};
     } finally {
       this.requests.delete(requestId);
     }
@@ -836,6 +879,67 @@ export class SessionDO extends DurableObject<Env> {
       return true;
     });
     return result === 'race' ? this.nativeCreate(scope, binding, workspaceId, cwd, webhookRaw, initialPermission) : result;
+  }
+
+  /** Promote an idle SDK DSH session on the environment workspace, retaining its log and identity. */
+  async nativeAdoptRuntime(input: SessionScope, record: RuntimeSessionRecord): Promise<'native' | 'pending' | 'independent'> {
+    const scope = this.assertScope(input);
+    if (record.id !== scope.sessionId || record.environmentId !== (scope.environmentId ?? 'default') || record.engine?.type === 'acp' || (record.sandboxId && record.sandboxId !== 'default')) return 'independent';
+    if (this.nativeAdoption) return this.nativeAdoption;
+    if (this.requests.size) return 'pending';
+    const pending = this.exclusive(async (): Promise<'native' | 'pending' | 'independent'> => {
+      const owner = controlScope(scope.tenantId, scope.environmentId);
+      const control = controlFor(this.env, owner);
+      const stored = this.ctx.storage.sql.exec<{workspace_id: string | null; agent_document: string | null; presentation: number}>('SELECT workspace_id,agent_document,presentation FROM weft_session_config WHERE id=1').toArray()[0];
+      const adopted = this.ctx.storage.sql.exec<{workspace_id: string}>('SELECT workspace_id FROM weft_runtime_native_adoption WHERE id=1').toArray()[0];
+      if (stored?.presentation === 1) {
+        if (!adopted || !stored.agent_document) return 'independent';
+        if (!await control.nativeSessionRoot(owner, scope.sessionId)) {
+          const profile = JSON.parse(stored.agent_document) as AgentRevision;
+          await control.trackSession(owner, {id: scope.sessionId, title: record.title ?? '', agentId: profile.spec.id, revision: profile.revision, workspaceId: 'default', updatedAt: record.updatedAt});
+        }
+        await control.nativeAttachWorkspace(owner, adopted.workspace_id, scope.sessionId);
+        await this.publishNativeSummary(scope);
+        await control.runtimeMarkSessionNative(owner, scope.sessionId);
+        return 'native';
+      }
+      if (stored?.workspace_id && stored.workspace_id !== 'default') return 'independent';
+      if (this.ctx.storage.sql.exec('SELECT id FROM weft_acp_state WHERE id=1').toArray().length) return 'independent';
+      const previous = stored?.agent_document ? JSON.parse(stored.agent_document) as AgentRevision : undefined;
+      const {value: resolved} = await (await control.nativeProfile(owner, previous?.spec.id ?? record.agent?.id, previous?.revision ?? record.agent?.revision)).json() as {value?: AgentRevision};
+      if (!resolved || !supportsAgentRuntime(resolved.upstream) || (previous && !supportsAgentRuntime(previous.upstream))) return 'independent';
+      if (!stored && !record.sandboxId && record.agent && resolved.spec.workspaceId !== 'default') return 'independent';
+      const profile = !previous && !record.agent && record.persona ? {...resolved, spec: {...resolved.spec, persona: record.persona}} : resolved;
+      const metadata = readSessionMetadata(this.ctx.storage, SessionId(scope.sessionId));
+      const cwd = workspacePath(metadata?.header.cwd ?? record.cwd ?? '/workspace');
+      if (cwd !== '/workspace') {
+        const volume = {...owner, workspaceId: 'default'};
+        const mkdir = await this.env.WORKSPACES.getByName(workspaceAddress(volume)).call(volume, {type: 'mkdir', path: cwd});
+        if (!mkdir.ok) throw new Error(`Cannot prepare workspace directory ${cwd}`);
+      }
+      const workspace = await control.nativeResolveWorkspace(owner, undefined, cwd);
+      adoptSessionHeader(this.ctx.storage, SessionId(scope.sessionId), workspace.path, profile.spec.id);
+      const runtime = await sessionRuntime(this.observedEnvironment(scope), this.ctx.storage, scope, profile, 'default', profile.spec.persona, true, await this.getReader(), {}, workspace.path, false);
+      await initializeHarnessSession(runtime.options, (ctx, agent) => {
+        if (record.title) ctx.sessionTitle.rename(agent.session, record.title);
+      });
+      this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.sql.exec('INSERT INTO weft_session_config (id,workspace_id,agent_document,presentation) VALUES (1,?,?,1) ON CONFLICT(id) DO UPDATE SET workspace_id=excluded.workspace_id,agent_document=excluded.agent_document,presentation=1', 'default', JSON.stringify(profile));
+        this.ctx.storage.sql.exec('INSERT INTO weft_runtime_native_adoption VALUES (1,?)', workspace.workspaceId);
+      });
+      await control.trackSession(owner, {id: scope.sessionId, title: record.title ?? '', agentId: profile.spec.id, revision: profile.revision, workspaceId: 'default', updatedAt: record.updatedAt});
+      await control.nativeAttachWorkspace(owner, workspace.workspaceId, scope.sessionId);
+      await this.publishNativeSummary(scope);
+      await control.runtimeMarkSessionNative(owner, scope.sessionId);
+      return 'native';
+    });
+    this.nativeAdoption = pending;
+    try {return await pending;}
+    finally {if (this.nativeAdoption === pending) this.nativeAdoption = undefined;}
+  }
+
+  private hasRuntimeNativeAdoption(): boolean {
+    return this.ctx.storage.sql.exec('SELECT id FROM weft_runtime_native_adoption WHERE id=1').toArray().length !== 0;
   }
 
   nativeWebhookOwned(input:SessionScope,actionId:string):boolean {this.assertScope(input);return this.webhookSeed()?.actionId===z.uuid().parse(actionId);}
@@ -1043,6 +1147,10 @@ export class SessionDO extends DurableObject<Env> {
     if (active?.ctx.get('sessionTitle')) {
       const value = await renameLiveHarnessSession(active.ctx, active.agent, title);
       await this.publishNativeSummary(scope);
+      if (this.hasRuntimeNativeAdoption()) {
+        const owner = controlScope(scope.tenantId, scope.environmentId);
+        await controlFor(this.env, owner).runtimeSessionTouch(owner, scope.sessionId, {title: value.title, updatedAt: new Date().toISOString()});
+      }
       return value;
     }
     return this.exclusive(async () => {
@@ -1051,6 +1159,10 @@ export class SessionDO extends DurableObject<Env> {
       const runtime = await sessionRuntime(this.observedEnvironment(scope), this.ctx.storage, scope, profile, stored.workspace_id, profile.spec.persona, true, await this.getReader(), {}, this.nativeCwd(scope.sessionId));
       const value = await renameHarnessSession(runtime.options, title);
       await this.publishNativeSummary(scope);
+      if (this.hasRuntimeNativeAdoption()) {
+        const owner = controlScope(scope.tenantId, scope.environmentId);
+        await controlFor(this.env, owner).runtimeSessionTouch(owner, scope.sessionId, {title: value.title, updatedAt: new Date().toISOString()});
+      }
       return value;
     });
   }
@@ -1064,7 +1176,8 @@ export class SessionDO extends DurableObject<Env> {
     const last = this.ctx.storage.sql.exec<{time: number}>("SELECT MAX(json_extract(event_json,'$.time')) AS time FROM harness_events WHERE session_id=? AND json_extract(event_json,'$.type')='user/message' AND json_extract(event_json,'$.data.source.kind')='user'", scope.sessionId).one();
     const turn = this.ctx.storage.sql.exec("SELECT seq FROM harness_events WHERE session_id=? AND json_extract(event_json,'$.type')='turn/start' LIMIT 1", scope.sessionId).toArray().length > 0;
     const active = this.readerPromise ? (await this.readerPromise).activeRuntime()?.agent : undefined;
-    return {sessionId: header.id, updatedAt: last.time ?? header.createdAt, running: active?.status === 'running', agentAvailable: active !== undefined, blank: !turn, ...(header.cwd ? {cwd: header.cwd} : {}), formatStatus: 'current' as const};
+    const adopted = this.ctx.storage.sql.exec('SELECT id FROM weft_runtime_native_adoption WHERE id=1').toArray().length !== 0;
+    return {sessionId: header.id, updatedAt: last.time ?? header.createdAt, running: active?.status === 'running', agentAvailable: active !== undefined, blank: !turn && !adopted, ...(header.cwd ? {cwd: header.cwd} : {}), formatStatus: 'current' as const};
   }
 
   async nativeSelectModel(input: SessionScope, raw: unknown, persistDefault = true): Promise<Response> {
@@ -1574,6 +1687,7 @@ export class SessionDO extends DurableObject<Env> {
     callbackUrl?: string;
   }): Promise<void> {
     const scope = this.assertScope(input.scope);
+    while (this.nativeAdoption) await this.nativeAdoption.catch(() => undefined);
     const notifyInterruptCallback = (interrupt: PendingInterrupt) => {
       if (!input.callbackUrl) return;
       const owner = controlScope(scope.tenantId, scope.environmentId);
@@ -1602,13 +1716,14 @@ export class SessionDO extends DurableObject<Env> {
       );
     };
 
-    const operation = input.visibility === 'workbench'
+    const operation = input.visibility === 'workbench' || this.hasRuntimeNativeAdoption()
       ? this.executeWorkbenchRun(
           scope,
           input.text,
           input.runId,
-          {},
+          {onInterruptRaised: notifyInterruptCallback},
           input.model,
+          input.workspaceId,
         ).then(result => this.finalizeRuntimeRun(scope, input.runId, result, input.callbackUrl))
       : input.engine?.type === 'acp'
         ? this.executeAcpRun(
@@ -1938,6 +2053,7 @@ export class SessionDO extends DurableObject<Env> {
         callbackUrl: z.string().url().max(2048).optional(),
       }).strict().parse(await request.json());
       const scope = this.assertScope(payload.scope);
+      while (this.nativeAdoption) await this.nativeAdoption.catch(() => undefined);
       const isAgUi = payload.protocol === 'ag-ui';
       const agUi = isAgUi ? new AgUiRunEncoder(scope.sessionId, payload.runId) : undefined;
       let cancelled = false;
@@ -2000,12 +2116,14 @@ export class SessionDO extends DurableObject<Env> {
             if (!cancelled) controller.enqueue(encoder.encode(`: ping ${payload.runId}\n\n`));
           }, 5000);
 
-          const runPromise = payload.visibility === 'workbench'
+          const runPromise = payload.visibility === 'workbench' || this.hasRuntimeNativeAdoption()
             ? this.executeWorkbenchRun(
                 scope,
                 payload.text,
                 payload.runId,
                 {
+                  onInterruptRaised: handleInterruptRaised,
+                  onStateChange: (name, args) => {if (agUi) publishAgUi(agUi.onCustomEvent(`weft.${name}`, args));},
                   onEvent: (event, session) => {
                     if (session.id !== scope.sessionId) return;
                     if (agUi) {
@@ -2027,6 +2145,7 @@ export class SessionDO extends DurableObject<Env> {
                   },
                 },
                 payload.model,
+                payload.workspaceId,
               )
             : payload.engine?.type === 'acp'
               ? this.executeAcpRun(

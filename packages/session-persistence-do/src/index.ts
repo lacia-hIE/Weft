@@ -40,6 +40,20 @@ export function readSessionMetadata(storage: DurableObjectStorage, id: SessionId
   return {header, inheritedEventCount: row.inherited_count, eventCount: row.event_count, revision: `${id}:${row.event_count}`};
 }
 
+/** Supply native presentation metadata to an idle, previously headless Session. */
+export function adoptSessionHeader(storage: DurableObjectStorage, id: SessionId, cwd: string, agentPreset: string): void {
+  storage.transactionSync(() => {
+    const row = storage.sql.exec<HeaderRow>('SELECT * FROM harness_sessions WHERE id=?', id).toArray()[0];
+    if (!row) return;
+    if (row.writer !== null) throw new SessionAlreadyOwnedError(id);
+    const header = materializeCreateHeader(JSON.parse(row.header_json));
+    assertStoredId(id, header);
+    assertVersion(header);
+    const adopted = materializeCreateHeader({...header, cwd: header.cwd ?? cwd, agentPreset: header.agentPreset ?? agentPreset});
+    storage.sql.exec('UPDATE harness_sessions SET header_json=? WHERE id=?', JSON.stringify(adopted), id);
+  });
+}
+
 /** A byte-bounded committed prefix page. Append-only storage keeps its cut valid. */
 export function readSessionEventPage(storage: DurableObjectStorage, id: SessionId, offset: number, end: number): SessionEvent[] {
   const metadata = readSessionMetadata(storage, id);

@@ -81,13 +81,34 @@ export async function handleNativeRequest(request: Request, env: Env, principal:
   if (runtimeSessions) {
     if (runtimeSessions[1] !== principal.tenantId) throw new HttpError(403, 'Tenant access denied');
     const headers = {'cache-control': 'private, no-store'};
-    if (request.method !== 'GET') return new Response(null, {status: 405, headers: {...headers, allow: 'GET'}});
     const owner = controlScope(principal.tenantId, environmentId);
     const control = controlFor(env, owner);
     const sessionId = runtimeSessions[2];
     if (sessionId === undefined) {
-      return Response.json({sessions: await control.runtimeSessionList(owner, undefined, 'headless')}, {headers});
+      if (request.method !== 'GET' && request.method !== 'POST') return new Response(null, {status: 405, headers: {...headers, allow: 'GET, POST'}});
+      const sessions = await control.runtimeSessionList(owner, undefined, 'headless');
+      const nativeIds = new Set(await control.runtimeNativeSessionIds(owner));
+      const independentIds = new Set(sessions.filter(session => session.engine?.type === 'acp' || (session.sandboxId && session.sandboxId !== 'default')).map(session => session.id));
+      const pendingIds: string[] = [];
+      if (request.method === 'POST') {
+        assertSameOrigin(request);
+        const candidates = sessions.filter(session => !nativeIds.has(session.id) && !independentIds.has(session.id));
+        await mapConcurrent(candidates, async session => {
+          const scope = {...owner, sessionId: session.id};
+          try {
+            const result = await env.SESSIONS.getByName(sessionAddress(scope)).nativeAdoptRuntime(scope, session);
+            if (result === 'native') nativeIds.add(session.id);
+            else if (result === 'independent') independentIds.add(session.id);
+            else pendingIds.push(session.id);
+          } catch (error) {
+            pendingIds.push(session.id);
+            console.warn('weft.runtime.native-adoption.failed', {sessionId: session.id, message: error instanceof Error ? error.message : String(error)});
+          }
+        }, request.signal);
+      }
+      return Response.json({sessions, nativeIds: [...nativeIds], independentIds: [...independentIds], pendingIds}, {headers});
     }
+    if (request.method !== 'GET') return new Response(null, {status: 405, headers: {...headers, allow: 'GET'}});
     if (!resourceIdSchema.safeParse(sessionId).success) throw new HttpError(400, 'Invalid session identity');
     const session = await control.runtimeSessionGet(owner, sessionId);
     if (!session || session.visibility === 'workbench') throw new HttpError(404, 'Headless session not found');

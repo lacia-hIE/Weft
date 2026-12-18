@@ -47,6 +47,7 @@ import {WorkspaceRuntimeChoice} from '../../../packages/workspace/src/runtime-ch
 import {PROCESS_PATH} from '../../../packages/workspace/src/process-protocol.ts';
 import {SPILL_ROOT, WorkspaceSpillStore} from '../../../packages/workspace/src/spill.ts';
 import {forwardNativeNotifications, mountNativeInteraction} from './native-interaction.ts';
+import type {WaterfallTransport} from '../../../packages/harness-runtime/src/remote-waterfalls.ts';
 import {HarnessHome} from '../../../packages/native-environment/src/harness-home.ts';
 
 type Reader = Awaited<ReturnType<typeof createSessionReader>>;
@@ -56,7 +57,7 @@ function rootPersona(profile: AgentRevision): string {
   return typeof prefix === 'string' ? prefix : profile.spec.persona;
 }
 
-export async function sessionRuntime(env: Env, storage: DurableObjectStorage, scope: SessionScope, profile: AgentRevision | undefined, workspaceId: string | null, persona: string, presentation: boolean, reader?: Reader, hooks: Pick<RuntimeOptions, 'onEvent' | 'onFrame'> = {}, cwd = '/workspace', requireCredential = true, modelOverride?: RunModelOverride) {
+export async function sessionRuntime(env: Env, storage: DurableObjectStorage, scope: SessionScope, profile: AgentRevision | undefined, workspaceId: string | null, persona: string, presentation: boolean, reader?: Reader, hooks: Pick<RuntimeOptions, 'onEvent' | 'onFrame'> & {waterfallTransport?: WaterfallTransport} = {}, cwd = '/workspace', requireCredential = true, modelOverride?: RunModelOverride) {
   const owner = controlScope(scope.tenantId, scope.environmentId);
   const control = controlFor(env, owner);
   let runtimeRoot: Context | undefined;
@@ -157,7 +158,7 @@ export async function sessionRuntime(env: Env, storage: DurableObjectStorage, sc
       if (presentation || (context.mcpServers ?? []).some(s => s.enabled)) {
         mcp = await reconcileMcpServers(ctx, mcp, mcpEntries(context.mcpServers ?? []));
       }
-      if (presentation) forwardNativeNotifications(ctx, env, owner, () => activeAgent !== undefined);
+      if (presentation) forwardNativeNotifications(ctx, env, owner, () => activeAgent !== undefined, hooks.waterfallTransport);
       // run_code programs run in per-run Dynamic Workers; PTC presentation waits for this service.
       if (presentation) await ctx.plugin(WorkerPtcRuntime, {...(env.LOADER ? {loader: env.LOADER} : {}), cwd});
       if (presentation) ctx.on('agent/created', async ({agent}) => {

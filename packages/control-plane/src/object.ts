@@ -1970,6 +1970,7 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
     this.ctx.storage.sql.exec(
       'CREATE TABLE IF NOT EXISTS weft_runtime_sessions (id TEXT PRIMARY KEY, end_user_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, document TEXT NOT NULL) STRICT',
     );
+    this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS weft_runtime_native_sessions (id TEXT PRIMARY KEY) STRICT');
     this.ctx.storage.sql.exec(
       'CREATE TABLE IF NOT EXISTS weft_runtime_runs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, end_user_id TEXT, idempotency_key TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL, document TEXT NOT NULL) STRICT',
     );
@@ -2033,6 +2034,17 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
     ).toArray();
     return rows.map(row => JSON.parse(row.document) as RuntimeSessionRecord);
   }
+  async runtimeNativeSessionIds(scope: ControlScope): Promise<string[]> {
+    this.scope(scope);
+    this.ensureRuntimeTables();
+    return this.ctx.storage.sql.exec<{id: string}>('SELECT id FROM weft_runtime_native_sessions').toArray().map(row => row.id);
+  }
+  async runtimeMarkSessionNative(scope: ControlScope, sessionId: string): Promise<void> {
+    this.scope(scope);
+    this.ensureRuntimeTables();
+    id.parse(sessionId);
+    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO weft_runtime_native_sessions SELECT id FROM weft_runtime_sessions WHERE id=?', sessionId);
+  }
   async runtimeSessionTouch(
     tenantId: ControlScope,
     sessionId: string,
@@ -2050,7 +2062,7 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
       ...current,
       updatedAt: patch.updatedAt,
       ...(patch.sandboxId ? { sandboxId: patch.sandboxId } : {}),
-      ...(patch.title && !current.title ? { title: patch.title } : {}),
+      ...(patch.title !== undefined ? { title: patch.title } : {}),
     };
     this.ctx.storage.sql.exec(
       'UPDATE weft_runtime_sessions SET updated_at=?, document=? WHERE id=?',

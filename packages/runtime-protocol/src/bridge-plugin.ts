@@ -11,9 +11,9 @@ export interface WeftRuntimeBridgeOptions {
 }
 
 const RUNTIME_WATERFALLS = ['approval/request', 'user-questions/request'] as const;
-const RUNTIME_STATE_EVENTS = ['goal/activation-changed', 'commands/change', 'schedule/changed'] as const;
+export const RUNTIME_STATE_EVENTS = ['goal/activation-changed', 'commands/change', 'schedule/changed'] as const;
 
-function summarizeInterrupt(event: string, request: Record<string, unknown>): string {
+export function summarizeInterrupt(event: string, request: Record<string, unknown>): string {
   if (event === 'approval/request') {
     const command = typeof request.command === 'string' ? request.command : undefined;
     const description = typeof request.description === 'string' ? request.description : undefined;
