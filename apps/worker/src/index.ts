@@ -609,7 +609,7 @@ export class SessionDO extends DurableObject<Env> {
   private async forwardRuntimeWaterfall(scope: SessionScope, eventId: string, event: string, agentId: string, request: Record<string, unknown>): Promise<WaterfallOutcome> {
     const owner = controlScope(scope.tenantId, scope.environmentId);
     const control = controlFor(this.env, owner);
-    const browser = control.nativeEventWaterfall(owner, eventId, event, agentId, request);
+    const browser = control.nativeEventWaterfall(owner, eventId, event, agentId, request) as unknown as Promise<WaterfallOutcome>;
     const run = this.nativeSdkRun;
     if (!run || (event !== 'approval/request' && event !== 'user-questions/request')) return browser;
     const sdk = this.interrupts.wait({id: eventId, runId: run.runId, kind: event === 'approval/request' ? 'approval' : 'question', event, summary: summarizeInterrupt(event, request), payload: request}, undefined, run.onInterruptRaised).then<WaterfallOutcome, WaterfallOutcome>(

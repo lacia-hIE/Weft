@@ -1,6 +1,5 @@
 import {useCallback, useEffect, useState} from 'react';
 import {Modal, Button} from '@deepseek-ai/dsh-client-ui-primitives/client';
-import type {SessionListState, SessionSummary} from '@deepseek-ai/dsh-api-session-controller/client';
 import type {RuntimeSessionRecord, RuntimeRunRecord, RuntimeEvent, SessionVisibility} from '../../../../packages/runtime-protocol/src/contracts.ts';
 import './runtime-sessions.css';
 
@@ -60,22 +59,29 @@ export function useRuntimeSessions(visibility: SessionVisibility) {
   return usePolling<{sessions: RuntimeSessionRecord[]; nativeIds: string[]; independentIds: string[]; pendingIds: string[]}>('runtime-sessions', visibility === 'headless' ? 'POST' : 'GET');
 }
 
+interface FilterableSession {
+  id: string;
+  origin?: string;
+  parentId?: string;
+}
+
 /** Filter only the sidebar projection; the native client continues to own every active Session. */
-export function filterRuntimeSessions(list: SessionListState, visibility: SessionVisibility, nativeIds: readonly string[] = []): SessionListState {
+export function filterRuntimeSessions<List extends {ids: readonly string[]; byId: object}>(list: List, visibility: SessionVisibility, nativeIds: readonly string[] = []): List {
   const sdk = new Set(nativeIds);
-  const belongs = (summary: SessionSummary): boolean => {
+  const summaries = list.byId as Record<string, FilterableSession>;
+  const belongs = (summary: FilterableSession): boolean => {
     let root = summary;
     const seen = new Set<string>();
     while ((root.origin === 'subagent' || root.origin === 'side') && root.parentId && !seen.has(root.id)) {
       seen.add(root.id);
-      const parent = list.byId[root.parentId];
+      const parent = summaries[root.parentId];
       if (!parent) break;
       root = parent;
     }
     return sdk.has(root.id) === (visibility === 'headless');
   };
-  const byId = Object.fromEntries(Object.entries(list.byId).filter(([, summary]) => belongs(summary))) as SessionListState['byId'];
-  return {...list, byId, ids: list.ids.filter(id => byId[id] !== undefined)};
+  const byId = Object.fromEntries(Object.entries(summaries).filter(([, summary]) => belongs(summary)));
+  return {...list, byId, ids: list.ids.filter(id => byId[id] !== undefined)} as List;
 }
 
 function displayTitle(session: RuntimeSessionRecord, t: Copy) {
