@@ -20,6 +20,7 @@ import {
   replyRunSchema,
   resumeRunSchema,
   sessionVisibilitySchema,
+  type CreateSessionInput,
   type EventProtocol,
   type PendingInterrupt,
   type RuntimeEvent,
@@ -155,7 +156,14 @@ async function handleCreateSession(
   if (!parsed.success) {
     return apiError(400, 'INVALID_REQUEST', parsed.error.issues[0]?.message ?? 'Invalid session configuration');
   }
-  const data = parsed.data;
+  return createRuntimeSession(env, auth, parsed.data);
+}
+
+export async function createRuntimeSession(env: Env, auth: ApiAuthContext, data: CreateSessionInput): Promise<Response> {
+  if (auth.kind !== 'api_key') {
+    return apiError(403, 'RESOURCE_DENIED', 'Capability tokens cannot create new sessions');
+  }
+  requireScope(auth, 'sessions:write');
   const envScope = controlScope(auth.tenantId, auth.environmentId);
   const environment = controlFor(env, envScope);
 

@@ -32,6 +32,7 @@
     "build:official-ui": "npm run upstream:remotes && node scripts/build-official-ui.mjs && node scripts/prepare-official-boot.mjs"
   },
   "dependencies": {
+    "@ag-ui/core": "1.0.6",
     "@cloudflare/computer": "0.11.6",
     "@codemirror/commands": "6.11.2",
     "@codemirror/language": "6.13.1",

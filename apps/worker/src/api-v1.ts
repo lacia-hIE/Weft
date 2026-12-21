@@ -25,6 +25,7 @@ import { handleEnvironmentsApiRequest } from './api-environments.ts';
 import { handleSandboxesApiRequest } from './api-sandboxes.ts';
 import { handleRunsApiRequest } from './api-runs.ts';
 import { handleConfigApiRequest } from './api-config.ts';
+import {agUiCors, agUiPath, agUiSocketAuthorization, handleAgUiHttp, handleAgUiSocket} from './api-ag-ui.ts';
 
 const API_HEADERS = {
   'cache-control': 'no-store',
@@ -222,6 +223,14 @@ export async function handlePublicApiRequest(
   env: Env,
   ctx: ExecutionContext,
 ): Promise<Response> {
+  const agUi = agUiPath.exec(new URL(request.url).pathname);
+  if (agUi && request.method === 'OPTIONS') return agUiCors(new Response(null, {status: 204}));
+  const socket = Boolean(agUi && (agUi[2] || request.headers.get('upgrade')?.toLowerCase() === 'websocket'));
+  const response = await dispatchPublicApiRequest(socket ? agUiSocketAuthorization(request) : request, env, ctx, agUi, socket);
+  return agUi && response.status !== 101 ? agUiCors(response) : response;
+}
+
+async function dispatchPublicApiRequest(request: Request, env: Env, ctx: ExecutionContext, agUi: RegExpExecArray | null, socket: boolean): Promise<Response> {
   try {
     const pathname = new URL(request.url).pathname;
     const auth = await authenticateApiRequest(
@@ -238,6 +247,10 @@ export async function handlePublicApiRequest(
       },
       { requireReadyEnvironment: requiresReadyEnvironment(pathname) },
     );
+
+    if (agUi) return socket
+      ? handleAgUiSocket(request, auth, ctx, next => handlePublicApiRequest(next, env, ctx))
+      : await handleAgUiHttp(request, env, auth, agUi[1]);
 
     if (pathname === '/api/v1/whoami') {
       if (request.method !== 'GET') {

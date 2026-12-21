@@ -12,7 +12,8 @@ export class ScriptedAdapter extends LlmAdapter {
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     options.signal?.throwIfAborted();
     this.requests.push(options);
-    const last = options.messages.at(-1);
+    // Dynamic context snapshots can be appended while a client tool is waiting.
+    const last = options.messages.findLast(message => message.role !== 'user' || !('source' in message && message.source?.kind === 'runtime-context' && message.content.some(block => block.type === 'text' && block.text.includes('AG-UI client context'))));
     if (last?.role !== 'tool') {
       const signatureFixture = options.messages.some(message => message.role === 'user' && message.content.some(block => block.type === 'text' && block.text.includes('WEFT_REASONING_SIGNATURE_FIXTURE')));
       const toolIndex = signatureFixture ? 1 : 0;
@@ -24,8 +25,9 @@ export class ScriptedAdapter extends LlmAdapter {
       }
       const id = ToolCallId(crypto.randomUUID());
       const taskFixture = options.messages.some(message => message.role === 'user' && message.content.some(block => block.type === 'text' && block.text.includes('WEFT_DURABLE_TASK_FIXTURE')));
-      const name = taskFixture ? 'javascript_task' : 'tenant_identity';
-      const args = taskFixture ? JSON.stringify({operation: 'start', source: `import {request} from 'codemode:approval'; export default () => request('Keep the browser fixture task waiting');`}) : '{}';
+      const clientFixture = options.tools?.some(tool => tool.name === 'client_lookup') && options.messages.some(message => message.role === 'user' && message.content.some(block => block.type === 'text' && block.text.includes('WEFT_AGUI_CLIENT_TOOL_FIXTURE')));
+      const name = clientFixture ? 'client_lookup' : taskFixture ? 'javascript_task' : 'tenant_identity';
+      const args = clientFixture ? JSON.stringify({query: 'demo'}) : taskFixture ? JSON.stringify({operation: 'start', source: `import {request} from 'codemode:approval'; export default () => request('Keep the browser fixture task waiting');`}) : '{}';
       yield { type: 'block-start', index: toolIndex, blockType: 'tool-call' };
       yield { type: 'tool-call-delta', index: toolIndex, id, name, argumentsDelta: args };
       yield { type: 'block-end', index: toolIndex, block: { type: 'tool-call', id, name, arguments: args } };

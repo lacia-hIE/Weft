@@ -147,6 +147,8 @@ export interface AgentEngine {
 
 Phase 1 已定义 `packages/runtime-protocol` 中的 `RuntimeEvent`。在 Phase 2 中，我们把规范内部事件（`CanonicalEvent`）扩展为 **AG-UI 完整超集**，并在 `/api/v1/sessions/:id/runs` 支持通过 `?protocol=ag-ui`（或 `Accept: application/vnd.ag-ui+event-stream`）直接输出标准 AG-UI 事件流，同时 100% 向后兼容 Phase 1 的默认 `weft-v1` 格式。
 
+标准客户端也可直接提交 `RunAgentInput`，通过 HTTP/SSE 或 WebSocket 连接，内置 DSH 支持客户端工具。参见 [标准 AG-UI 接入](./standard-ag-ui.md)。
+
 ### 4.1 完整事件映射表（Canonical ↔ AG-UI ↔ ACP）
 
 | 分类 | AG-UI 标准事件 | Weft `weft-v1`（向后兼容） | ACP `session/update` 来源 | 说明 |

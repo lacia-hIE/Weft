@@ -34,6 +34,8 @@ import {
   type SessionVisibility,
 } from '../../../packages/runtime-protocol/src/index.ts';
 import {RUNTIME_STATE_EVENTS, summarizeInterrupt, type WeftRuntimeBridgeOptions} from '../../../packages/runtime-protocol/src/bridge-plugin.ts';
+import {mountAgUiClientInput, standardAgUiInputSchema, type AgUiClientInput} from '../../../packages/runtime-protocol/src/standard-ag-ui.ts';
+import {StandardAgUiSession, type AgUiExecution} from './ag-ui-session.ts';
 import type {WaterfallOutcome} from '../../../packages/harness-runtime/src/remote-waterfalls.ts';
 import {
   ProcessServiceAcpTransport,
@@ -82,7 +84,7 @@ import { z } from 'zod';
 import { Context } from '@deepseek-ai/cordis';
 import { createUserMessage, boundContextSummary, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import type {} from '@deepseek-ai/dsh-cordis-host-runner';
-import { SessionId, SessionSeq, buildForkSeed, type SessionEvent } from '@deepseek-ai/dsh-session';
+import { SessionId, SessionSeq, buildForkSeed, type Session, type SessionEvent } from '@deepseek-ai/dsh-session';
 import {readSessionReferenceMetadata} from '../../../packages/native-query/src/reference-metadata.ts';
 import {WorkspaceSubprocess} from '../../../packages/workspace/src/subprocess.ts';
 import { runHarnessTurn, initializeHarnessSession, renameHarnessSession, renameLiveHarnessSession, selectHarnessModel } from '../../../packages/harness-runtime/src/runtime.ts';
@@ -291,6 +293,7 @@ export class SessionDO extends DurableObject<Env> {
   private readonly requests = new Map<string, AbortController>();
   private nativeAdoption: Promise<'native' | 'pending' | 'independent'> | undefined;
   private nativeSdkRun: Pick<WeftRuntimeBridgeOptions, 'runId' | 'onInterruptRaised' | 'onStateChange'> | undefined;
+  private standardAgUi: StandardAgUiSession | undefined;
   private readonly interrupts = new InterruptRegistry();
   private readonly interruptListeners = new Map<string, (interruptId: string, resolution: unknown) => void>();
   private readonly nativeTurnObservers = new Set<{
@@ -632,7 +635,7 @@ export class SessionDO extends DurableObject<Env> {
     input: SessionScope,
     text: string,
     requestId: string,
-    hooks: Pick<RuntimeOptions, 'onEvent' | 'onFrame'> & Pick<WeftRuntimeBridgeOptions, 'onInterruptRaised' | 'onStateChange'> = {},
+    hooks: Pick<RuntimeOptions, 'onEvent' | 'onFrame'> & Pick<WeftRuntimeBridgeOptions, 'onInterruptRaised' | 'onStateChange'> & {clientInput?: AgUiClientInput} = {},
     modelOverride?: RunModelOverride,
     workspaceId?: string,
   ): Promise<TurnResult> {
@@ -655,8 +658,13 @@ export class SessionDO extends DurableObject<Env> {
         controller.signal.addEventListener('abort', onAbort, { once: true });
         this.nativeTurnObservers.add(observer);
         this.nativeSdkRun = {runId: requestId, ...(hooks.onInterruptRaised ? {onInterruptRaised: hooks.onInterruptRaised} : {}), ...(hooks.onStateChange ? {onStateChange: hooks.onStateChange} : {})};
+        let releaseClient: (() => void) | undefined;
         try {
           controller.signal.throwIfAborted();
+          if (hooks.clientInput) {
+            const client = hooks.clientInput;
+            releaseClient = mountAgUiClientInput(host.agent, {...client, call: (name, callId, args, signal) => host.waitClientTool(() => client.call(name, callId, args, signal))});
+          }
           if (modelOverride) {
             const provider = modelOverride.provider === 'deepseek' ? 'deepseek-official' : modelOverride.provider;
             await selectLiveHarnessModel(host.ctx, host.agent, {
@@ -695,6 +703,7 @@ export class SessionDO extends DurableObject<Env> {
               : turnFailure(error),
           };
         } finally {
+          releaseClient?.();
           controller.signal.removeEventListener('abort', onAbort);
           this.nativeTurnObservers.delete(observer);
           this.nativeSdkRun = undefined;
@@ -713,6 +722,7 @@ export class SessionDO extends DurableObject<Env> {
     agentBinding?: AgentBinding,
     hooks: Pick<RuntimeOptions, 'onEvent' | 'onFrame'> & {
       mountBridge?: (ctx: Context) => void;
+      clientInput?: AgUiClientInput;
     } = {},
     allowWorkspaceOverride = false,
     modelOverride?: RunModelOverride,
@@ -763,6 +773,11 @@ export class SessionDO extends DurableObject<Env> {
               hooks.mountBridge!(ctx);
               await baseMountTools?.(ctx);
             };
+          }
+          if (hooks.clientInput) {
+            const client = hooks.clientInput;
+            const onAgent = runtime.options.onAgent;
+            runtime.options.onAgent = (agent, ctx) => {onAgent?.(agent, ctx); mountAgUiClientInput(agent, client);};
           }
           if (!stored) this.ctx.storage.sql.exec('INSERT INTO weft_session_config (id,workspace_id,agent_document) VALUES (1,?,?)', attachedWorkspace, profile ? JSON.stringify(profile) : null);
           if (profile) await controlFor(this.env, controlScope(scope.tenantId, scope.environmentId)).trackSession(controlScope(scope.tenantId, scope.environmentId), {
@@ -1672,6 +1687,48 @@ export class SessionDO extends DurableObject<Env> {
     return { terminalEvent, ...(updated ? { updated } : {}) };
   }
 
+  private async startStandardAgUiRun(scope: SessionScope, session: RuntimeSessionRecord, run: AgUiExecution): Promise<RuntimeEvent> {
+    const owner = controlScope(scope.tenantId, scope.environmentId);
+    const control = controlFor(this.env, owner);
+    await control.runtimeRunCreateOrGet(owner, {
+      id: run.id, sessionId: scope.sessionId, environmentId: session.environmentId,
+      ...(session.endUserId ? {endUserId: session.endUserId} : {}), status: 'running', input: run.text,
+      ...(session.sandboxId ? {sandboxId: session.sandboxId} : {}), createdAt: new Date().toISOString(),
+    });
+    const onAbort = () => {this.ctx.waitUntil(this.cancel(scope, run.id).then(() => {}));};
+    run.signal.addEventListener('abort', onAbort, {once: true});
+    this.interruptListeners.set(run.id, interruptId => run.resolved(interruptId));
+    const persona = session.persona ?? `You are the assistant for tenant ${scope.tenantId}.`;
+    const hooks = {
+      onEvent: (event: SessionEvent, source: Session) => {if (source.id === scope.sessionId) run.emit(run.encoder.onSessionEvent(event));},
+      onFrame: ((frame, agent) => {if (agent.id === scope.sessionId) run.emit(run.encoder.onAssistantFrame(frame));}) satisfies NonNullable<RuntimeOptions['onFrame']>,
+      onInterruptRaised: (interrupt: PendingInterrupt) => run.interrupt(interrupt),
+      onStateChange: (name: string, args: unknown[]) => run.emit(run.encoder.onCustomEvent(`weft.${name}`, args)),
+      clientInput: run.client,
+    };
+    try {
+      while (this.nativeAdoption) await this.nativeAdoption.catch(() => undefined);
+      const result = run.signal.aborted
+        ? {ok: false as const, requestId: run.id, error: {code: 'TURN_CANCELLED', message: 'Run cancelled', status: 409}}
+        : session.visibility === 'workbench' || this.hasRuntimeNativeAdoption()
+          ? await this.executeWorkbenchRun(scope, run.text, run.id, hooks, undefined, session.sandboxId)
+          : session.engine?.type === 'acp'
+            ? await this.executeAcpRun(scope, run.id, [run.client.context(), run.text].filter(Boolean).join('\n\n'), persona, session.sandboxId, session.engine,
+                {agUi: run.encoder, onAgUiEvents: run.emit, onInterruptRaised: run.interrupt}, session.cwd)
+            : await this.execute(scope, run.text, persona, run.id, session.sandboxId, session.agent, {
+                ...hooks,
+                mountBridge: ctx => {void ctx.plugin(WeftRuntimeEventBridge, {runId: run.id, interrupts: this.interrupts, onInterruptRaised: run.interrupt, onStateChange: hooks.onStateChange});},
+              }, true, undefined, session.cwd);
+      return (await this.finalizeRuntimeRun(scope, run.id, result, undefined, session.engine?.type === 'acp')).terminalEvent;
+    } catch (error) {
+      return (await this.finalizeRuntimeRun(scope, run.id, {ok: false, requestId: run.id, error: turnFailure(error)}, undefined, session.engine?.type === 'acp')).terminalEvent;
+    } finally {
+      run.signal.removeEventListener('abort', onAbort);
+      this.interruptListeners.delete(run.id);
+      this.interrupts.cancelRun(run.id);
+    }
+  }
+
   /** Start a headless or workbench Runtime API run asynchronously in this SessionDO. */
   async runtimeStartRunAsync(input: {
     scope: SessionScope;
@@ -2032,6 +2089,26 @@ export class SessionDO extends DurableObject<Env> {
     if (pathname === SESSION_RESUME_PATH && request.method === 'GET') {
       const scope = this.assertScope(scopeSchema.parse(JSON.parse(request.headers.get('x-weft-session-scope') ?? 'null')));
       return this.resumeTurns(scope, Number(request.headers.get('last-event-id') ?? '-1'));
+    }
+    if (pathname === '/standard-ag-ui' && request.method === 'POST') {
+      const payload = z.object({scope: scopeSchema, input: standardAgUiInputSchema, canApprove: z.boolean()}).strict().parse(await request.json());
+      const scope = this.assertScope(payload.scope);
+      const owner = controlScope(scope.tenantId, scope.environmentId);
+      const session = await controlFor(this.env, owner).runtimeSessionGet(owner, scope.sessionId);
+      if (!session) return Response.json({error: {code: 'SESSION_NOT_FOUND', message: 'Session not found'}}, {status: 404});
+      if (session.engine?.type === 'acp' && payload.input.tools?.length) return Response.json({error: {code: 'CLIENT_TOOLS_UNSUPPORTED', message: 'Client tools require the built-in DSH engine'}}, {status: 400});
+      this.standardAgUi ??= new StandardAgUiSession(this.ctx.storage);
+      return this.standardAgUi.connect(payload.input, {
+        start: run => this.startStandardAgUiRun(scope, session, run),
+        cancel: runId => this.cancel(scope, runId),
+        resolve: (runId, interruptId, resolution) => {
+          if (!resolution) {this.interrupts.cancel(interruptId); return true;}
+          const result = this.interrupts.resolve(interruptId, resolution, runId);
+          if (result.ok) this.interruptListeners.get(runId)?.(interruptId, result.resolvedValue);
+          return result.ok;
+        },
+        waitUntil: work => this.ctx.waitUntil(work),
+      }, payload.canApprove);
     }
     if (pathname === '/runtime-run' && request.method === 'POST') {
       const payload = z.object({

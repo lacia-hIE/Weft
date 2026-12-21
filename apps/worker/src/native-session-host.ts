@@ -121,6 +121,11 @@ export class NativeSessionHost {
     await this.ctx.get('sessionPersistence')?.flush();
     await this.publication;
   }
+  async waitClientTool<T>(operation: () => Promise<T>): Promise<T> {
+    this.watchdog.pause(this.agent.id);
+    try {return await operation();}
+    finally {this.watchdog.resume(this.agent.id);}
+  }
   private serialized<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.admission.then(operation);
     this.admission = result.then(() => {}, () => {});
