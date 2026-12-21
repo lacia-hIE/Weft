@@ -340,12 +340,15 @@ test('standard AG-UI HTTP accepts RunAgentInput, returns client tools and resume
 test('standard AG-UI WebSocket resumes client tools on an adopted SDK session', async () => {
   const runtime = createRuntime();
   try {
-    const apiKey = await createTestApiKey(runtime, ['sessions:read', 'sessions:write', 'sessions:run']);
-    const session = await sdkFor(runtime, apiKey).sessions.create({title: 'AG-UI socket session'});
+    const apiKey = await createTestApiKey(runtime, ['sessions:read', 'sessions:write', 'sessions:run', 'tokens:mint']);
+    const weft = sdkFor(runtime, apiKey);
+    const session = await weft.sessions.create({title: 'AG-UI socket session'});
+    const capability = await weft.tokens.mint({scopes: ['sessions:run'], resource: {kind: 'session', id: session.id}});
     const adoption = await runtime.dispatchFetch(url('alpha', `/v1/tenants/${tenantId('alpha')}/native/runtime-sessions`), {method: 'POST', headers: {origin: 'http://alpha.local'}});
     assert.equal(adoption.status, 200, await adoption.clone().text());
-    const response = await runtime.dispatchFetch(url('anonymous', '/api/v1/ag-ui/ws'), {headers: {upgrade: 'websocket', authorization: `Bearer ${apiKey}`, 'sec-websocket-protocol': 'ag-ui'}});
+    const response = await runtime.dispatchFetch(url('anonymous', '/api/v1/ag-ui/ws'), {headers: {upgrade: 'websocket', 'sec-websocket-protocol': `ag-ui, ${capability.token}`}});
     assert.equal(response.status, 101, response.status === 101 ? '' : await response.text());
+    assert.equal(response.headers.get('sec-websocket-protocol'), 'ag-ui');
     const socket = response.webSocket!;
     socket.accept();
     const run = (input: RunAgentInput) => new Promise<AGUIEvent[]>((resolve, reject) => {
@@ -370,5 +373,27 @@ test('standard AG-UI WebSocket resumes client tools on an adopted SDK session', 
       const second = await run({...input, runId: 'socket-run-2', parentRunId: input.runId, messages: [...input.messages, {id: 'socket-tool', role: 'tool', toolCallId: callId, content: 'socket value'}]});
       assertStandardCompletion(second, 'socket-run-2', 'Tenant: socket value');
     } finally {socket.close();}
+  } finally {await runtime.dispose();}
+});
+
+test('standard AG-UI routes existing ACP sessions and rejects unsupported client tool declarations', async () => {
+  const runtime = createRuntime();
+  try {
+    const apiKey = await createTestApiKey(runtime, ['sessions:read', 'sessions:write', 'sessions:run']);
+    const session = await sdkFor(runtime, apiKey).sessions.create({title: 'ACP AG-UI', engine: {type: 'acp', command: ['claude-agent-acp']}});
+    const input: RunAgentInput = {threadId: session.id, runId: 'acp-run-1', messages: [{id: 'user-1', role: 'user', content: 'Hello ACP'}], state: {}, tools: [], context: [], forwardedProps: {}};
+    const post = (value: RunAgentInput) => runtime.dispatchFetch(url('anonymous', '/api/v1/ag-ui'), {method: 'POST', headers: {authorization: `Bearer ${apiKey}`, 'content-type': 'application/json'}, body: JSON.stringify(value)});
+    const unsupported = await post({...input, tools: [clientLookup]});
+    assert.equal(unsupported.status, 400);
+    assert.equal((await unsupported.json() as {error: {code: string}}).error.code, 'CLIENT_TOOLS_UNSUPPORTED');
+    const response = await post(input);
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.equal(response.headers.get('x-weft-session-id'), session.id);
+    const events = standardEvents(await response.text());
+    const started = events[0];
+    assert.ok(started?.type === 'RUN_STARTED' && started.runId === input.runId && started.threadId === session.id);
+    const terminal = events.at(-1);
+    // The containerless fixture cannot launch ACP, but the standard stream must expose its runtime failure.
+    assert.ok(terminal?.type === 'RUN_ERROR' && terminal.code === 'ENGINE_UNAVAILABLE', JSON.stringify(events));
   } finally {await runtime.dispose();}
 });

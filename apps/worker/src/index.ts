@@ -1697,12 +1697,12 @@ export class SessionDO extends DurableObject<Env> {
     });
     const onAbort = () => {this.ctx.waitUntil(this.cancel(scope, run.id).then(() => {}));};
     run.signal.addEventListener('abort', onAbort, {once: true});
-    this.interruptListeners.set(run.id, interruptId => run.resolved(interruptId));
+    this.interruptListeners.set(run.id, (interruptId, resolution) => {run.resolved(interruptId); run.emit(run.encoder.onInterruptResolved(interruptId, resolution));});
     const persona = session.persona ?? `You are the assistant for tenant ${scope.tenantId}.`;
     const hooks = {
       onEvent: (event: SessionEvent, source: Session) => {if (source.id === scope.sessionId) run.emit(run.encoder.onSessionEvent(event));},
       onFrame: ((frame, agent) => {if (agent.id === scope.sessionId) run.emit(run.encoder.onAssistantFrame(frame));}) satisfies NonNullable<RuntimeOptions['onFrame']>,
-      onInterruptRaised: (interrupt: PendingInterrupt) => run.interrupt(interrupt),
+      onInterruptRaised: (interrupt: PendingInterrupt) => {run.emit(run.encoder.onInterruptRaised(interrupt)); run.interrupt(interrupt);},
       onStateChange: (name: string, args: unknown[]) => run.emit(run.encoder.onCustomEvent(`weft.${name}`, args)),
       clientInput: run.client,
     };
@@ -1714,7 +1714,7 @@ export class SessionDO extends DurableObject<Env> {
           ? await this.executeWorkbenchRun(scope, run.text, run.id, hooks, undefined, session.sandboxId)
           : session.engine?.type === 'acp'
             ? await this.executeAcpRun(scope, run.id, [run.client.context(), run.text].filter(Boolean).join('\n\n'), persona, session.sandboxId, session.engine,
-                {agUi: run.encoder, onAgUiEvents: run.emit, onInterruptRaised: run.interrupt}, session.cwd)
+                {agUi: run.encoder, onAgUiEvents: run.emit, onInterruptRaised: hooks.onInterruptRaised}, session.cwd)
             : await this.execute(scope, run.text, persona, run.id, session.sandboxId, session.agent, {
                 ...hooks,
                 mountBridge: ctx => {void ctx.plugin(WeftRuntimeEventBridge, {runId: run.id, interrupts: this.interrupts, onInterruptRaised: run.interrupt, onStateChange: hooks.onStateChange});},

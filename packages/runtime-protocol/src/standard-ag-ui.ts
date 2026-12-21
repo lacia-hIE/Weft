@@ -24,7 +24,7 @@ export const standardAgUiInputSchema = RunAgentInputSchema.superRefine((input, c
     if (!message.id || message.id.length > 256 || messages.has(message.id)) ctx.addIssue({code: 'custom', message: 'Message ids must be unique and contain 1–256 characters'});
     messages.add(message.id);
   }
-});
+}).transform(value => value as RunAgentInput);
 
 export function agUiMessageText(message: Message): string {
   if (!('content' in message)) return '';
