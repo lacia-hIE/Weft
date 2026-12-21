@@ -1,4 +1,4 @@
-import type {AGUIEvent, RunAgentInput, ToolMessage} from '@ag-ui/core';
+import type {AGUIEvent, Message, RunAgentInput, ToolMessage} from '@ag-ui/core';
 import {EventSchema} from '@ag-ui/core/schemas';
 import {AgUiRunEncoder, generateRunId, type AgUiEvent, type PendingInterrupt, type RuntimeEvent, type InterruptResolutionInput} from '../../../packages/runtime-protocol/src/index.ts';
 import {agUiContext, agUiMessageText, type AgUiClientInput, type AgUiClientToolResult} from '../../../packages/runtime-protocol/src/standard-ag-ui.ts';
@@ -38,6 +38,7 @@ interface ActiveRun {
   host: ExecutionHost;
   initial: RunAgentInput;
   input: RunAgentInput;
+  history: Message[];
   encoder: AgUiRunEncoder;
   client: AgUiClientInput;
   segment: Segment | undefined;
@@ -98,8 +99,7 @@ export class StandardAgUiSession {
 
     if (input.resume?.length) return conflict('INTERRUPT_EXPIRED', 'The interrupted execution is no longer available');
     const previous = this.storage.sql.exec<{status: string}>('SELECT status FROM weft_ag_ui_runs ORDER BY rowid DESC LIMIT 1').toArray()[0];
-    const known = new Set(this.storage.sql.exec<{id: string}>('SELECT id FROM weft_ag_ui_messages').toArray().map(row => row.id));
-    const fresh = input.messages.filter(message => !known.has(message.id));
+    const fresh = this.freshMessages(input);
     const prompt = fresh.findLast(message => message.role === 'user');
     // A caller can initialize a thread with history or ambient state alone. An expired tool
     // handoff must not silently execute the same tool again.
@@ -109,8 +109,8 @@ export class StandardAgUiSession {
     const history = fresh.filter(message => message !== prompt);
     const id = generateRunId();
     const active: ActiveRun = {
-      id, host, initial: input, input, encoder: new AgUiRunEncoder(input.threadId, id),
-      client: {tools: input.tools ?? [], context: () => agUiContext(active.input, history), call: (name, callId, args, signal) => this.clientTool(active, name, callId, args, signal)},
+      id, host, initial: input, input, history, encoder: new AgUiRunEncoder(input.threadId, id),
+      client: {tools: input.tools ?? [], context: () => agUiContext(active.input, active.history), call: (name, callId, args, signal) => this.clientTool(active, name, callId, args, signal)},
       segment: undefined, previousRunId: input.runId, pendingTools: new Map(), announcedTools: new Map(), earlyResults: new Map(), resolvedTools: new Set(), interrupts: new Map(),
       buffer: [], bufferedBytes: 0, pausedStep: undefined, assistantId: undefined, pauseScheduled: false, cancelled: false, abort: new AbortController(), terminal: undefined,
     };
@@ -134,6 +134,10 @@ export class StandardAgUiSession {
     return response;
   }
 
+  private freshMessages(input: RunAgentInput): Message[] {
+    return input.messages.filter(message => !this.storage.sql.exec('SELECT id FROM weft_ag_ui_messages WHERE id=?', message.id).toArray().length);
+  }
+
   private resume(active: ActiveRun, input: RunAgentInput, state: unknown, canApprove: boolean): Response {
     if (input.parentRunId && input.parentRunId !== active.previousRunId) return conflict('PARENT_RUN_MISMATCH', 'Resume the most recent AG-UI run');
     if (input.tools?.length && JSON.stringify(input.tools) !== JSON.stringify(active.initial.tools ?? [])) return conflict('TOOLS_CHANGED', 'Keep client tool definitions stable until the current execution finishes');
@@ -155,6 +159,7 @@ export class StandardAgUiSession {
     } catch (error) {return conflict('INVALID_RESUME', error instanceof Error ? error.message : String(error), 400);}
     if (answers.size !== active.interrupts.size) return conflict('PENDING_INTERRUPTS', 'Supply a response for each pending interrupt');
     if (active.pendingTools.size && !results.size && !answers.size) return conflict('PENDING_TOOL_RESULTS', 'Return client tool results as ToolMessages');
+    active.history.push(...this.freshMessages(input).filter(message => message.role !== 'tool' || !active.announcedTools.has(message.toolCallId)));
     const response = this.openSegment(active, input, state);
     for (const [callId, result] of results) {
       active.resolvedTools.add(callId);
