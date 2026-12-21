@@ -380,7 +380,7 @@ test('standard AG-UI routes existing ACP sessions and rejects unsupported client
   const runtime = createRuntime();
   try {
     const apiKey = await createTestApiKey(runtime, ['sessions:read', 'sessions:write', 'sessions:run']);
-    const session = await sdkFor(runtime, apiKey).sessions.create({title: 'ACP AG-UI', engine: {type: 'acp', command: ['claude-agent-acp']}});
+    const session = await sdkFor(runtime, apiKey).sessions.create({title: 'ACP AG-UI', engine: {type: 'acp', command: ['claude-agent-acp'], permissionPolicy: 'ask'}});
     const input: RunAgentInput = {threadId: session.id, runId: 'acp-run-1', messages: [{id: 'user-1', role: 'user', content: 'Hello ACP'}], state: {}, tools: [], context: [], forwardedProps: {}};
     const post = (value: RunAgentInput) => runtime.dispatchFetch(url('anonymous', '/api/v1/ag-ui'), {method: 'POST', headers: {authorization: `Bearer ${apiKey}`, 'content-type': 'application/json'}, body: JSON.stringify(value)});
     const unsupported = await post({...input, tools: [clientLookup]});
