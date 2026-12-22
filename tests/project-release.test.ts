@@ -68,3 +68,18 @@ test('application version changes retain image identity while dependency and int
   engines.packages[''].engines.node = '>=24.0.0';
   assert.notEqual(workspaceDependencyLock(bytes(engines)), canonical);
 });
+
+test('the Worker AG-UI dependency retains the workspace container identity', () => {
+  const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
+  assert.ok(lock.packages[''].dependencies['@ag-ui/core']);
+  assert.ok(lock.packages['node_modules/@ag-ui/core']);
+  const before = structuredClone(lock);
+  delete before.packages[''].dependencies['@ag-ui/core'];
+  delete before.packages['node_modules/@ag-ui/core'];
+  const bytes = (value: unknown) => Buffer.from(JSON.stringify(value, null, 2) + '\n');
+  assert.equal(workspaceDependencyLock(bytes(lock)), workspaceDependencyLock(bytes(before)));
+
+  // The protocol's shared peer dependency remains part of the image identity.
+  lock.packages['node_modules/zod'].integrity = 'sha512-changed';
+  assert.notEqual(workspaceDependencyLock(bytes(lock)), workspaceDependencyLock(bytes(before)));
+});
