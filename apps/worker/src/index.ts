@@ -205,6 +205,105 @@ function latestCompletedPrefixBoundary(events: readonly SessionEvent[]): number 
   return boundary;
 }
 
+type NativeFollowFilter = {view?: 'turns' | undefined; afterSeq?: number | undefined};
+
+function compactTextBlocks(content: unknown): {type: 'text'; text: string}[] {
+  if (!Array.isArray(content)) return [];
+  const blocks: {type: 'text'; text: string}[] = [];
+  for (const block of content) {
+    if (block && typeof block === 'object' && (block as {type?: unknown}).type === 'text' && typeof (block as {text?: unknown}).text === 'string') {
+      blocks.push({type: 'text', text: (block as {text: string}).text});
+    }
+  }
+  return blocks;
+}
+
+function compactTurnEvent(event: unknown): unknown {
+  if (!event || typeof event !== 'object') return undefined;
+  const {type, seq, time, data} = event as {type?: unknown; seq?: unknown; time?: unknown; data?: Record<string, unknown>};
+  if (type === 'turn/start') return {type, seq, time};
+  if (type === 'turn/end') return {type, seq, time, data: {reason: data?.reason}};
+  if (type === 'user/message') {
+    return {type, seq, time, data: {
+      ...(data?.id !== undefined ? {id: data.id} : {}),
+      ...(data?.source !== undefined ? {source: data.source} : {}),
+      content: compactTextBlocks(data?.content),
+    }};
+  }
+  if (type === 'assistant/message') {
+    const message = data?.message as {content?: unknown} | undefined;
+    return {type, seq, time, data: {message: {content: compactTextBlocks(message?.content)}}};
+  }
+  return undefined;
+}
+
+/** Trim plugin follow streams to turn boundaries, text messages and live text deltas before serialization. */
+async function* compactNativeFollow(
+  source: AsyncIterable<unknown>,
+  filter: NativeFollowFilter,
+  validate: (value: unknown) => unknown,
+): AsyncIterable<unknown> {
+  const turnsOnly = filter.view === 'turns';
+  for await (const raw of source) {
+    const frame = validate(raw) as Record<string, unknown>;
+    if (frame.type === 'snapshot') {
+      const records = Array.isArray(frame.records) ? frame.records as {type?: string; event?: {type?: string; seq?: number}}[] : [];
+      let minSeq = filter.afterSeq !== undefined ? filter.afterSeq + 1 : -Infinity;
+      if (filter.afterSeq !== undefined) {
+        // Keep an in-progress turn's opening boundary if afterSeq landed after turn/start.
+        for (let i = records.length - 1; i >= 0; i--) {
+          const ev = records[i]?.event;
+          if (ev?.type === 'turn/end') break;
+          if (ev?.type === 'turn/start' && typeof ev.seq === 'number') {
+            minSeq = Math.min(minSeq, ev.seq);
+            break;
+          }
+        }
+      }
+      const nextRecords: unknown[] = [];
+      for (const entry of records) {
+        const ev = entry?.event;
+        if (typeof ev?.seq === 'number' && ev.seq < minSeq) continue;
+        if (!turnsOnly) {nextRecords.push(entry); continue;}
+        const compact = compactTurnEvent(ev);
+        if (compact) nextRecords.push({type: 'event', event: compact});
+      }
+      if (!turnsOnly) {
+        yield {...frame, records: nextRecords};
+        continue;
+      }
+      const assistant = frame.assistantStream as {revision?: unknown; activeAttempt?: Record<string, unknown>} | undefined;
+      const active = assistant?.activeAttempt;
+      const assistantStream = assistant ? {
+        revision: assistant.revision,
+        ...(active ? {
+          activeAttempt: {
+            ...active,
+            stream: Array.isArray(active.stream)
+              ? active.stream.filter((chunk: unknown) => !!chunk && typeof chunk === 'object' && (chunk as {type?: unknown}).type === 'text-delta')
+              : [],
+          },
+        } : {}),
+      } : undefined;
+      yield {type: 'snapshot', cursor: frame.cursor, hasMore: frame.hasMore, records: nextRecords, ...(assistantStream ? {assistantStream} : {})};
+      continue;
+    }
+    if (frame.type === 'event') {
+      if (!turnsOnly) {yield frame; continue;}
+      const compact = compactTurnEvent(frame.event);
+      if (compact) yield {type: 'event', event: compact};
+      continue;
+    }
+    if (frame.type === 'assistant-stream' && turnsOnly) {
+      const live = frame.frame as {type?: unknown; chunk?: {type?: unknown}} | undefined;
+      if (live?.type === 'chunk' && live.chunk?.type !== 'text-delta') continue;
+      yield frame;
+      continue;
+    }
+    yield frame;
+  }
+}
+
 /** Internal SessionDO route behind `GET .../events` with `Accept: text/event-stream`. */
 const SESSION_RESUME_PATH = '/turns/resume';
 
@@ -2403,7 +2502,12 @@ export class SessionDO extends DurableObject<Env> {
       return remoteStream(host.ctx.userQuestions.attachWait(agent, args.callId, abort.signal), abort, value => codec.parse(value));
     }
     if (typeof raw === 'object' && raw !== null && 'operation' in raw && raw.operation === 'native-follow') {
-      const envelope = z.object({scope: scopeSchema, operation: z.literal('native-follow'), args: z.unknown()}).strict().parse(raw);
+      const envelope = z.object({
+        scope: scopeSchema,
+        operation: z.literal('native-follow'),
+        args: z.unknown(),
+        filter: z.object({view: z.enum(['turns']).optional(), afterSeq: z.number().int().min(-1).optional()}).strict().optional(),
+      }).strict().parse(raw);
       const scope = this.assertScope(envelope.scope);
       const args = sessionRemote.methods['session/follow'].input({strict: true}).create().parse(envelope.args);
       await this.assertNativeHistoryOwner(scope, args.request.address);
@@ -2417,6 +2521,7 @@ export class SessionDO extends DurableObject<Env> {
       const codec = sessionRemote.methods['session/follow'].result.create();
       const source = reader.history.follow(args.request, abort.signal);
       if (socket) return this.nativeSockets.open(source, abort, value => codec.parse(value));
+      if (envelope.filter) return remoteStream(compactNativeFollow(source, envelope.filter, value => codec.parse(value)), abort);
       return remoteStream(source, abort, value => codec.parse(value));
     }
     const payload = z.object({ scope: scopeSchema, text: z.string().min(1).max(8000), persona: z.string().max(4000), requestId: z.uuid(), workspaceId: workspaceIdSchema.optional(), agent: agentBindingSchema.optional() }).strict().parse(raw);

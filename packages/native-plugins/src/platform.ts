@@ -51,7 +51,7 @@ interface Allocation {
  * environment package wakes in whatever invocation reaches it first and runs its own work there, such as a background
  * pass with many outbound reads and Host calls, so it gets the Workers Paid default subrequest limit.
  */
-const SESSION_LIMITS = { cpuMs: 100, subRequests: 64 }, ENVIRONMENT_LIMITS = { cpuMs: 100, subRequests: 10_000 };
+const SESSION_LIMITS = { cpuMs: 100, subRequests: 64 }, ENVIRONMENT_LIMITS = { cpuMs: 2_000, subRequests: 10_000 };
 /** The trusted bridge runs no user source in the main Harness isolate. */
 export class NativePluginPlatform {
     private readonly allocations = new Map<string, Allocation>();

@@ -15,6 +15,7 @@ import {createRuntime, tenantId, url} from './helpers/miniflare.ts';
 import {nativeClient} from './helpers/native.ts';
 import type {Installation} from '../packages/package-install/src/contracts.ts';
 import {entryNamespace} from '../packages/package-install/src/contracts.ts';
+import {pluginSessionStream} from '../packages/native-plugins/src/stream.ts';
 
 /** The 0.2.2 schedule tool takes RFC 5545 timing: one UTC occurrence `delayMs` from now. */
 function oneShotRule(delayMs: number): string {
@@ -155,4 +156,113 @@ test('IM sends schedule results and opted-in Web turns to the bound chat through
     assert.equal(sent.filter(row => row.content === 'REMINDED').length, 3, 'off disables this task without mirroring it through the current chat');
 
   } finally {await runtime.dispose(); await rm(directory, {recursive: true, force: true});}
+});
+
+test('pluginSessionStream decodes >1 MiB chunked frames linearly and rejects frames over 8 MiB', async () => {
+  const payload = 'x'.repeat(1_500_000);
+  const sse = `event: item\ndata: ${JSON.stringify({type: 'snapshot', payload})}\n\nevent: item\ndata: ${JSON.stringify({type: 'event', ok: true})}\n\n`;
+  const encoded = new TextEncoder().encode(sse);
+  const chunked = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let offset = 0; offset < encoded.byteLength; offset += 4096) controller.enqueue(encoded.subarray(offset, offset + 4096));
+      controller.close();
+    },
+  });
+  const started = Date.now();
+  const frames: unknown[] = [];
+  for await (const frame of pluginSessionStream(new globalThis.Response(chunked))) frames.push(frame);
+  assert.equal(frames.length, 2);
+  assert.equal((frames[0] as {payload: string}).payload.length, 1_500_000);
+  assert.deepEqual(frames[1], {type: 'event', ok: true});
+  assert.ok(Date.now() - started < 2_000, 'linear boundary scan should decode 1.5 MiB in small chunks quickly');
+
+  const oversized = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const piece = new TextEncoder().encode('a'.repeat(1_048_576));
+      for (let i = 0; i < 9; i++) controller.enqueue(piece);
+      controller.close();
+    },
+  });
+  await assert.rejects(async () => {
+    for await (const _ of pluginSessionStream(new globalThis.Response(oversized))) { /* drain */ }
+  }, /exceeds 8 MiB/);
+});
+
+test('IM delivers replies when raw session snapshot exceeds 1 MiB of non-text/thinking history', {timeout: 300000}, async () => {
+  const sent: {path: string; content: string}[] = [];
+  const hugeThinking = 'T'.repeat(1_300_000);
+  const bigModel: V4FetchHandler = async request => {
+    const event = (type: string, value: object) => `event: ${type}\ndata: ${JSON.stringify({type, ...value})}\n\n`;
+    const body = JSON.stringify(await request.json());
+    const second = body.includes('FOLLOW_UP_AFTER_BIG');
+    const chunks = second
+      ? event('content_block_start', {index: 0, content_block: {type: 'text', text: ''}})
+        + event('content_block_delta', {index: 0, delta: {type: 'text_delta', text: 'SECOND_TURN_DELIVERED'}})
+        + event('content_block_stop', {index: 0})
+      : event('content_block_start', {index: 0, content_block: {type: 'thinking', thinking: ''}})
+        + event('content_block_delta', {index: 0, delta: {type: 'thinking_delta', thinking: hugeThinking}})
+        + event('content_block_stop', {index: 0})
+        + event('content_block_start', {index: 1, content_block: {type: 'text', text: ''}})
+        + event('content_block_delta', {index: 1, delta: {type: 'text_delta', text: 'FIRST_BIG_TURN_DELIVERED'}})
+        + event('content_block_stop', {index: 1});
+    return new Response(
+      event('message_start', {message: {usage: {input_tokens: 10, output_tokens: 0}}})
+      + chunks
+      + event('message_delta', {delta: {stop_reason: 'end_turn'}, usage: {output_tokens: 10}})
+      + event('message_stop', {}),
+      {headers: {'content-type': 'text/event-stream'}},
+    );
+  };
+  const runtime = createRuntime(undefined, {
+    packages: true,
+    bindings: {MODEL_BACKEND: 'deepseek', DEEPSEEK_API_KEY: 'big-turn-key', DEEPSEEK_BASE_URL: 'https://big-turn.test/anthropic'},
+    packageBuilder: async request => Response.json(await buildPackage(JSON.parse(await request.text()))),
+    outbound: async (request, mf) => {
+      const target = new URL(request.url);
+      if (target.hostname === 'big-turn.test') return bigModel(request, mf);
+      if (target.hostname === 'bots.qq.com') return Response.json({access_token: 'qq-token', expires_in: '7200'});
+      if (target.hostname === 'api.sgroup.qq.com') {sent.push({path: target.pathname, content: (await request.json() as {content?: string}).content ?? ''}); return Response.json({id: 'sent'});}
+      return new Response('not found', {status: 404});
+    },
+  });
+  const api = nativeClient(() => runtime), tenant = tenantId('alpha'), base = `/v1/tenants/${tenant}/environments/default`;
+  const hook = (path: string, init?: RequestInit) => runtime.dispatchFetch(url('anonymous', `/v1/plugin-hooks/${tenant}/default/${encodeURIComponent(plugin.name)}${path}`), init as never);
+  const waitFor = async <T>(read: () => T | undefined | Promise<T | undefined>, label: string): Promise<T> => {
+    for (const end = Date.now() + 60_000; Date.now() < end; await delay(200)) {const value = await read(); if (value !== undefined) return value;}
+    throw new Error(`${label} did not happen: ${JSON.stringify(sent)}`);
+  };
+  const qq = async (id: string, content: string) => {
+    const body = JSON.stringify({op: 0, id: 'event-' + id, t: 'C2C_MESSAGE_CREATE', d: {id, content, timestamp: new Date().toISOString(), author: {user_openid: 'qq-big-user'}}});
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const response = await hook('/qq', {method: 'POST', headers: {'content-type': 'application/json', 'x-signature-timestamp': timestamp, 'x-signature-ed25519': sign(null, Buffer.from(timestamp + body), qqKey).toString('hex')}, body});
+    assert.equal(response.status, 200, await response.text());
+  };
+  try {
+    const offered = (await api.call<BundleInfo[]>('pluginManager/listBundles', {})).find(bundle => bundle.name === plugin.name)!;
+    await api.call('pluginManager/installBundle', {spec: offered.installTarget!.spec, options: {requestId: crypto.randomUUID()}});
+    const row = (await (await runtime.dispatchFetch(url('alpha', base + '/native/package-installations'))).json() as {installations: Installation[]}).installations[0]!;
+    assert.equal((await runtime.dispatchFetch(url('alpha', base + '/native/package-installations'), {method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({operation: 'approve', name: row.name, digest: row.digest, permissions: {...row.permissions, network: true, routes: true}})})).status, 200);
+    const ns = entryNamespace(plugin.name, 'im-qq');
+    const form = (await api.call<SettingsDescribeValue>('settings/describe', {})).namespaces.find(item => item.ns === ns)!;
+    await api.call('settings/update', {ns, patch: {enabled: true, managementKey: 'qq-big-mgmt', appId: '1020', appSecret: qqSecret, allowedSenders: ['qq-big-user']}, expectedRevision: form.revision});
+    await waitFor(async () => (await hook('/qq', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({op: 13, d: {plain_token: 't', event_ts: '1'}})})).status === 200 ? true : undefined, 'QQ route ready');
+
+    // First turn writes >1.3 MiB of non-text (thinking) payload into session history.
+    await qq('qq-big-1', 'START_BIG_TURN');
+    await waitFor(() => sent.find(item => item.content === 'FIRST_BIG_TURN_DELIVERED'), 'first big-turn reply');
+
+    // Verify the raw (unfiltered) opening snapshot indeed exceeds 1 MiB.
+    const sessionId = (await api.call<SessionListValue>('session/list', {_request: {}})).items[0]!.sessionId;
+    const rawFollow = await api.follow(sessionId);
+    try {
+      const snapshot = await rawFollow.next();
+      assert.equal(snapshot.type, 'snapshot');
+      assert.ok(JSON.stringify(snapshot).length > 1_048_576, `expected raw snapshot > 1 MiB, got ${JSON.stringify(snapshot).length}`);
+    } finally {await rawFollow.close();}
+
+    // Second turn on the same >1 MiB session must still open follow and deliver back to IM cleanly.
+    await qq('qq-big-2', 'FOLLOW_UP_AFTER_BIG');
+    await waitFor(() => sent.find(item => item.content === 'SECOND_TURN_DELIVERED'), 'second reply after >1 MiB session history');
+  } finally {await runtime.dispose();}
 });

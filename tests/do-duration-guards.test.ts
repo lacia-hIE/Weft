@@ -194,6 +194,7 @@ test('WeChat pollIntervalSeconds configures alarm-driven low-frequency polling e
     const ns = entryNamespace(plugin.name, 'im-weixin');
     const form = (await api.call<SettingsDescribeValue>('settings/describe', {})).namespaces.find(r => r.ns === ns)!;
     assert.equal((form.value as {pollIntervalSeconds?: number}).pollIntervalSeconds, 180, 'default WeChat poll interval is 180 seconds');
+    assert.equal((form.value as {adaptivePolling?: boolean}).adaptivePolling, true, 'adaptive WeChat polling is enabled by default');
     await api.call('settings/update', {ns, patch: {enabled: true, loginKey: 'int-key', pollIntervalSeconds: 3}, expectedRevision: form.revision});
 
     await waitFor(async () => (await hook('/weixin/status', {headers: {authorization: 'Bearer int-key'}})).status === 200 ? true : undefined, 'weixin route ready');
@@ -211,6 +212,83 @@ test('WeChat pollIntervalSeconds configures alarm-driven low-frequency polling e
     // Enqueue a second message and verify the scheduled alarm wakes and delivers it.
     queuedMessage = {id: 202, text: 'SECOND_INTERVAL_MSG'};
     await waitFor(() => replies.length >= 2 ? true : undefined, 'second WeChat reply after interval alarm');
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('ConnectionGateway adaptive poll backs off while idle and boosts on outbound or inbound activity', {timeout: 60_000}, async () => {
+  const pollTimes: number[] = [];
+  let pendingMsg: {id: number} | undefined;
+  const runtime = new Miniflare(convertV4MiniflareOptions({
+    modules: true,
+    scriptPath: resolve('dist/mail-gateway-worker.js'),
+    compatibilityDate: '2026-07-30',
+    compatibilityFlags: ['nodejs_compat'],
+    durableObjects: {MAIL: {className: 'MailGatewayFixture', useSQLite: true}},
+    fetchMock: undefined,
+    outboundService: async (request: Request) => {
+      const target = new URL(request.url);
+      assert.equal(target.hostname, 'poll.example.com');
+      pollTimes.push(Date.now());
+      const body = JSON.parse(await request.text()) as {cursor?: string};
+      if (pendingMsg) {
+        const msg = pendingMsg;
+        pendingMsg = undefined;
+        return new Response(JSON.stringify({ret: 0, cursor: `c-${msg.id}`, msgs: [msg]}), {headers: {'content-type': 'application/json'}});
+      }
+      return new Response(JSON.stringify({ret: 0, cursor: body.cursor || 'c-0', msgs: []}), {headers: {'content-type': 'application/json'}});
+    },
+  }));
+  try {
+    const namespace = await runtime.getDurableObjectNamespace('MAIL');
+    const gateway = namespace.get(namespace.idFromName('adaptive-poll')) as unknown as MailGatewayFixture;
+    const key = 'tenant/env/im/weixin-adaptive';
+    await gateway.open({
+      key,
+      scope: {tenantId: 'tenant', environmentId: 'env'},
+      receipt: {name: '@weft/dsh-im', digest: 'd1', activationId: 'a1'},
+      connectionId: 'weixin',
+      version: 'bot:adaptive',
+      spec: {
+        kind: 'poll',
+        request: {url: 'https://poll.example.com/getupdates', method: 'POST', body: '{"cursor":{{cursor}}}'},
+        cursor: {path: 'cursor', initial: ''},
+        deliverWhen: {path: 'msgs', nonEmpty: true},
+        failWhen: [{path: 'ret', notIn: [0, null]}],
+        timeoutMs: 3_000,
+        intervalMs: 6_000,
+        adaptive: [
+          {afterIdleMs: 0, intervalMs: 1_000, timeoutMs: 2_000},
+          {afterIdleMs: 1_400, intervalMs: 6_000, timeoutMs: 2_000},
+        ],
+      },
+    });
+    // Active tier (1s) polls quickly after open, then once idle >= 1.4s backs off to the 6s idle tier.
+    for (let i = 0; i < 120 && pollTimes.length < 2; i++) await delay(50);
+    assert.ok(pollTimes.length >= 2, 'active tier fires a second poll around 1s');
+    assert.ok(pollTimes[1]! - pollTimes[0]! < 2_500, `expected fast active interval, got ${pollTimes[1]! - pollTimes[0]!}ms`);
+
+    // Wait past the 1.4s idle threshold and let any in-flight poll settle onto the 6s idle schedule.
+    await delay(1_600);
+    const idleBaseline = pollTimes.length;
+    await delay(2_200);
+    assert.equal(pollTimes.length, idleBaseline, 'gateway backs off to the 6s idle interval without polling');
+
+    // Outbound bot activity (`active: true`) pulls the 6s alarm forward to the 1s active interval.
+    pendingMsg = {id: 10};
+    const boostedAt = Date.now();
+    await gateway.update(key, {active: true});
+    for (let i = 0; i < 100 && (await gateway.fixture()).received.length < 1; i++) await delay(50);
+    assert.equal((await gateway.fixture()).received.length, 1, 'boosted alarm wakes quickly and delivers queued message');
+    assert.ok(Date.now() - boostedAt < 3_000, 'active boost avoided waiting for the 6s idle timer');
+
+    // Receiving a message also keeps the gateway on the active tier (~1s) for the next check.
+    const afterInbound = pollTimes.length;
+    for (let i = 0; i < 80 && pollTimes.length <= afterInbound; i++) await delay(50);
+    assert.ok(pollTimes.length > afterInbound, 'inbound activity kept the next poll on the fast active interval');
+
+    await gateway.close(key);
   } finally {
     await runtime.dispose();
   }

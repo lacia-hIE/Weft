@@ -288,9 +288,12 @@ function Bot({channel, bot, others, onDiscard, editor, active, access, setAccess
   const scan = channel === 'email' ? null : h(Action, {kind: 'primary', disabled: disabled || form.dirty, onClick: () => void perform('scan')}, h(Icon, {kind: 'qr'}), t(configured ? 'rescan' : 'scan'));
   const manual = h(Action, {disabled, 'aria-pressed': view === 'manual', onClick: async () => {if (view === 'manual') reset(); else {if (view === 'scan') await perform('cancel'); setView('manual');}}}, h(Icon, {kind: 'key'}), t(view === 'manual' ? 'hideCredentials' : 'manual'));
   const weixinInterval = channel === 'weixin' ? Number(current.pollIntervalSeconds ?? 180) : 0;
-  const transportText = channel === 'weixin' && weixinInterval > 0
-    ? t('weixinScheduledTransport').replace('{seconds}', String(weixinInterval))
-    : t(channel === 'email' ? 'emailTransport' : channel === 'weixin' ? 'weixinTransport' : current.connectionMode === 'qr' ? 'websocketTransport' : 'callbackTransport');
+  const weixinAdaptive = channel === 'weixin' && current.adaptivePolling !== false && weixinInterval > 5;
+  const transportText = channel === 'weixin' && weixinAdaptive
+    ? t('weixinAdaptiveTransport').replace('{seconds}', String(weixinInterval))
+    : channel === 'weixin' && weixinInterval > 0
+      ? t('weixinScheduledTransport').replace('{seconds}', String(weixinInterval))
+      : t(channel === 'email' ? 'emailTransport' : channel === 'weixin' ? 'weixinTransport' : current.connectionMode === 'qr' ? 'websocketTransport' : 'callbackTransport');
   const tabs = ['general', 'access', 'context', ...(channel === 'feishu' ? ['groupSettings'] : [])];
   const name = value.displayName || t(channel);
   return h('div', {className: 'dim-botPage'},
@@ -333,6 +336,8 @@ function Bot({channel, bot, others, onDiscard, editor, active, access, setAccess
           h('p', {key: 'new', className: 'im-description'}, t('newSessionsHint')),
           channel === 'weixin' ? h('label', {key: 'poll-interval', className: 'dim-credentialField'}, t('pollIntervalSeconds'), h('input', {type: 'number', min: 0, max: 3600, disabled, value: value.pollIntervalSeconds ?? 180, onChange: event => form.edit('pollIntervalSeconds', Math.min(3600, Math.max(0, Math.trunc(Number(event.target.value) || 0))))})) : null,
           channel === 'weixin' ? h('p', {key: 'poll-interval-hint', className: 'im-description'}, t('pollIntervalHint')) : null,
+          channel === 'weixin' && Number(value.pollIntervalSeconds ?? 180) > 0 ? h('label', {key: 'adaptive-polling', className: 'im-checkbox'}, h('input', {type: 'checkbox', disabled, checked: value.adaptivePolling !== false, onChange: event => form.edit('adaptivePolling', event.target.checked)}), t('adaptivePolling')) : null,
+          channel === 'weixin' && Number(value.pollIntervalSeconds ?? 180) > 0 ? h('p', {key: 'adaptive-polling-hint', className: 'im-description'}, t('adaptivePollingHint')) : null,
           channel !== 'email' ? h('label', {key: 'chars', className: 'dim-credentialField'}, t('maxChars'), h('input', {type: 'number', min: 200, max: channel === 'feishu' ? 10000 : channel === 'qq' ? 5000 : 4000, disabled, value: value.maxChars, onChange: event => form.edit('maxChars', Number(event.target.value))})) : null,
           channel !== 'weixin' && channel !== 'email' && current.connectionMode !== 'qr' ? h('div', {key: 'callback'}, h(Callback, {url: `${base}/${route}`, copied, setCopied, t, onError: form.setError})) : null] : settingsTab === 'access' ? h(AccessSettings, {channel, value, edit: form.edit, disabled, t})
           : settingsTab === 'context' ? h(ContextSettings, {channel, value, edit: form.edit, disabled, t}) : [

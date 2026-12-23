@@ -16,7 +16,7 @@ export interface Connection {
   /** Settles once the gateway holds a connection for the current version. */
   readonly ready: Promise<void>;
   send(data: string | Uint8Array | ArrayBuffer): Promise<void>;
-  update(patch: {heartbeat?: {everyMs: number; frame: Frame}; idleMs?: number; state?: Tracked}): Promise<void>;
+  update(patch: {heartbeat?: {everyMs: number; frame: Frame}; idleMs?: number; state?: Tracked; active?: boolean}): Promise<void>;
   reconnect(): Promise<void>;
   close(): Promise<void>;
   status(): Promise<{state: string; version: string; tracked: Tracked} | null>;

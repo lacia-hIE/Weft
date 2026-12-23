@@ -524,10 +524,11 @@ class ImBridge {
           let reply = '', draft = '', attemptId, lastCardUpdate = 0, openTurn = false, lastSeq = -1;
           this.startActivity(key);
           const consumed = new Set(), foreign = [];
-          for await (const frame of this.ctx.sessionController.follow({address: {kind: 'session', sessionId: row.sessionId}, assistantStream: true}, AbortSignal.any([signal, idle.signal]))) {
+          for await (const frame of this.ctx.sessionController.follow({address: {kind: 'session', sessionId: row.sessionId}, assistantStream: true, view: 'turns', afterSeq: row.delivered}, AbortSignal.any([signal, idle.signal]))) {
             if (frame?.type === 'event' || frame?.type === 'assistant-stream') {progressed = true; attempt = 0; idleTimeouts = 0;}
             if (frame?.type === 'assistant-stream') activeTurn = true;
             touch();
+            if (frame?.type === 'snapshot' && typeof frame.cursor === 'number' && frame.cursor > lastSeq) lastSeq = frame.cursor;
             if (frame?.type === 'assistant-stream' && consumed.size) {
               const live = frame.frame;
               if (live.type === 'start') {draft = ''; attemptId = live.attemptId;}
