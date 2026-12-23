@@ -986,10 +986,11 @@ export class SessionDO extends DurableObject<Env> {
       }
       await initializeHarnessSession(runtime.options,configure);
       this.ctx.storage.sql.exec('INSERT INTO weft_session_config (id,workspace_id,agent_document,presentation) VALUES (1,?,?,1) ON CONFLICT(id) DO UPDATE SET workspace_id=excluded.workspace_id,agent_document=excluded.agent_document,presentation=1', attachedWorkspace, JSON.stringify(profile));
-      await Promise.all([
+      const [, group] = await Promise.all([
         control.trackSession(owner, {id: scope.sessionId, title: '', agentId: profile.spec.id, revision: profile.revision, workspaceId: attachedWorkspace, updatedAt: new Date().toISOString()}),
-        this.publishNativeSummary(scope),
+        this.nativeReadSummaryGroup(scope).then(response => response.text()),
       ]);
+      await control.nativeSyncSessionSummaries(owner, scope.sessionId, group);
       return true;
     });
     return result === 'race' ? this.nativeCreate(scope, binding, workspaceId, cwd, webhookRaw, initialPermission) : result;

@@ -331,7 +331,8 @@ class ImBridge {
         created = await this.ctx.sessionController.create({cwd: channel.workspace || '/workspace', ...(preset ? {agentPreset: preset} : {}), ...(channel.permissionPreset ? {permissionPreset: channel.permissionPreset} : {})});
         if (channel.modelSelection) await this.ctx.sessionController.selectModel({sessionId: created.sessionId, ...channel.modelSelection});
         await this.syncSessionPolicy(created.sessionId);
-      } catch {
+      } catch (error) {
+        console.warn('dsh-im session create failed:', error instanceof Error ? error.message : String(error));
         await this.send(message.channel, message.target, '无法创建新会话，请管理员检查工作区、Agent Preset、权限模式、模型与思考强度设置。已有会话保持可用。');
         return 'failed';
       }
