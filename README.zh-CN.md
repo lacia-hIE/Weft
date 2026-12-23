@@ -16,7 +16,7 @@ Weft 将原版 Agent Loop、Web UI 与 Cordis 插件体系接入 Cloudflare Work
 
 DeepSeek Harness 提供了 Agent 的执行逻辑、交互界面和插件生态。Weft 负责把这些能力接入云端运行环境：身份认证、持久存储、工作区文件、容器进程，以及插件的构建与授权。
 
-项目优先复用原版服务和界面，平台适配集中在本仓库中。当前适配 **DSH `0.3.0-rc.2`**，由 [`upstream.lock.json`](upstream.lock.json) 固定提交，构建时获取并校验；不需要手动修改上游源码。原版前端、Remote ABI、插件与运行时从同一份源码构建，升级边界见[兼容性说明](docs/architecture/upstream-compatibility.md)。
+项目优先复用原版服务和界面，平台适配集中在本仓库中。当前适配 **DSH `0.3.0-rc.4`**，由 [`upstream.lock.json`](upstream.lock.json) 固定提交，构建时获取并校验；不需要手动修改上游源码。原版前端、Remote ABI、插件与运行时从同一份源码构建，升级边界见[兼容性说明](docs/architecture/upstream-compatibility.md)。
 
 Weft 适合希望自行托管 Web 编程助手、通过浏览器访问远程工作区，或在同一部署中维护多个独立 Agent 环境的开发者。
 
@@ -36,7 +36,7 @@ Weft 适合希望自行托管 Web 编程助手、通过浏览器访问远程工�
 | Worker 数据与文档处理 | 可恢复的 JavaScript 任务、原版审批流程，以及通过 Cloudflare Workers AI 将 Office、PDF、图片等内容提取为 Markdown |
 | Cordis 插件 | 从 npm 安装原版 bundle，或在创造模式下由 Agent 编写插件，审核后加载 |
 | 用户隔离 | 使用 Cloudflare Access 身份，将数据与运行权限限定在所属用户和环境 |
-| 本地 DSH 环境 | 安装原生 Host 连接插件，通过出站连接在 Web 使用本机的会话、插件、文件与终端；支持 DSH `0.3.0-rc.2`（连接插件 `0.6.0`）的 `dsh web` 和桌面 App |
+| 本地 DSH 环境 | 安装原生 Host 连接插件，通过出站连接在 Web 使用本机的会话、插件、文件与终端；支持 DSH `0.3.0-rc.2` / `0.3.0-rc.4`（连接插件 `0.6.1`）的 `dsh web` 和桌面 App |
 | 程序化 Runtime API 与 SDK | 在首页管理环境级 API Keys（`weft_sk_*`）与单资源短效 Capability Token（`weft_cap_*`），通过 `/api/v1/sandboxes/*`、`/api/v1/sessions/*`、`/api/v1/runs/*` 及 `@weft/sdk` 编程调用独立沙箱与持久 Agent |
 
 本地模式从首页「连接本地 DSH」开始，复制配对码，在本机 DSH 的插件页安装
@@ -206,12 +206,12 @@ Cloudflare 提供官方 [Deploy to Cloudflare](https://developers.cloudflare.com
 
 | 插件 | 版本 | 作用 |
 | --- | --- | --- |
-| [`@weft/dsh-im`](plugins/im/README.md) | 0.11.6 | 把飞书、微信、QQ 与邮件会话接入 Session；原生提问发送到来源聊天，可直接回复编号或文字作答 |
+| [`@weft/dsh-im`](plugins/im/README.md) | 0.11.7 | 把飞书、微信、QQ 与邮件会话接入 Session；原生提问发送到来源聊天，可直接回复编号或文字作答 |
 | [`@weft/dsh-superagent`](plugins/superagent/README.md) | 0.4.3 | 把 dsh-superagent 研究原型适配到 Worker Host：监听一个 GitHub 仓库，按策略把授权的请求变成工单，在独立 Session 中执行并回到原对话交付，不要求容器。也可派给已连接的本地 DSH 执行，支持任务会话直达与原版目录选择器 |
 
-本地连接插件 [`@laciaproject/dsh-local-host`](docs/deployment/local-host.md) 在 npm 上独立发布版本（`0.6.0`）。
+本地连接插件 [`@laciaproject/dsh-local-host`](docs/deployment/local-host.md) 在 npm 上独立发布版本（`0.6.1`）。
 
-原版 DSH 插件来自固定的上游。**Agent Teams** 为内置能力：团队模式是会话菜单中的开关，默认关闭，按会话保存；队友即具名子代理，共用一块任务板。上游文档工具包（`office-kit`、`tool-document`、`skill-office`）已列出，但需等待 LibreOffice Container。Web 搜索默认自动选择（DeepSeek 模型走服务端搜索，其他路由走 DeepSeek Search API），两者均可手动切换。**DeepSeek 对话导入**（`@deepseek-ai/dsh-deepseek-chat-import`）暂不提供：它在内存中缓存最大 512 MiB 的导出文件，并通过 Host 级的单一会话存储写入多个会话，而 Weft 的每个会话保存在各自的 Durable Object 中。详见[发版说明](docs/releases/v0.3.0-rc.2.md)。
+原版 DSH 插件来自固定的上游。**Agent Teams** 为内置能力：团队模式是会话菜单中的开关，默认关闭，按会话保存；队友即具名子代理，共用一块任务板。上游文档工具包（`office-kit`、`tool-document`、`skill-office`）已列出，但需等待 LibreOffice Container。Web 搜索默认自动选择（DeepSeek 模型走服务端搜索，其他路由走 DeepSeek Search API），两者均可手动切换。**DeepSeek 对话导入**（`@deepseek-ai/dsh-deepseek-chat-import`）暂不提供：它在内存中缓存最大 512 MiB 的导出文件，并通过 Host 级的单一会话存储写入多个会话，而 Weft 的每个会话保存在各自的 Durable Object 中。详见[发版说明](docs/releases/v0.3.0-rc.4.md)。
 
 ## 与本地 DSH 的差异
 
@@ -245,7 +245,7 @@ Weft 保留原版交互与插件声明，但运行能力取决于 Cloudflare 宿
 
 ## 版本与发布
 
-Weft 使用 `vX.Y.Z` Tag；本地连接插件独立使用 `dsh-local-host-vX.Y.Z`，其 npm 版本不等于 Weft 版本。当前 Weft 为 `0.3.0-rc.2`，与所适配的 DSH 版本对齐，仍处于 0.x 开发阶段，兼容变化与操作要求写入发版说明。上游 DSH 版本由 `upstream.lock.json` 单独固定。
+Weft 使用 `vX.Y.Z` Tag；本地连接插件独立使用 `dsh-local-host-vX.Y.Z`，其 npm 版本不等于 Weft 版本。当前 Weft 为 `0.3.0-rc.4`，与所适配的 DSH 版本对齐，仍处于 0.x 开发阶段，兼容变化与操作要求写入发版说明。上游 DSH 版本由 `upstream.lock.json` 单独固定。
 
 [更新记录](CHANGELOG.md) · [GitHub Releases](https://github.com/lacia-hIE/Weft/releases) · [发布流程](docs/releases.md)。项目 Release 必须指向在 `ci` 完成全部测试的同一提交，不会附带私有配置或可直接用于生产的构建产物。
 

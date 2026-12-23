@@ -1,10 +1,10 @@
 import {test,expect} from '@playwright/test';
-import {LOCAL_HOST_BUNDLE} from '../../packages/local-host-connector/compatibility.mjs';
+import {LOCAL_HOST_BUNDLE,SUPPORTED_DSH_VERSIONS} from '../../packages/local-host-connector/compatibility.mjs';
 import localHostPackage from '../../packages/local-host-connector/package.json' with {type:'json'};
 test('local environment uses native controls for pairing and safe removal',async({page,request,context})=>{
   await context.grantPermissions(['clipboard-read','clipboard-write']);
   await page.goto('/');await page.getByRole('button',{name:'连接本地 DSH',exact:true}).click();
-  await expect(page.getByRole('dialog')).toContainText('支持 DSH 0.3.0-rc.2。');
+  await expect(page.getByRole('dialog')).toContainText(`支持 DSH ${SUPPORTED_DSH_VERSIONS.join('、')}。`);
   await page.getByLabel('环境名称',{exact:true}).fill('My local computer');
   await page.getByRole('button',{name:'生成配对码',exact:true}).click();
   await expect(page.getByRole('button',{name:'下载连接配置',exact:true})).toHaveCount(0);

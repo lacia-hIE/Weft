@@ -24,7 +24,9 @@ import * as ToolWeb from '@deepseek-ai/dsh-tool-web';
 import * as ToolBash from '@deepseek-ai/dsh-tool-bash';
 import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs';
 import * as ToolPresentation from '@deepseek-ai/dsh-agent-tool-presentation';
+import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native';
 import * as PtcRegistry from '@deepseek-ai/dsh-tool-registry-ptc';
+import * as WorkingDirectoryContext from '@deepseek-ai/dsh-working-directory-context';
 import * as LatestReminder from '@deepseek-ai/dsh-latest-reminder';
 import WorkflowPtc from '@deepseek-ai/dsh-workflow-ptc';
 import * as ToolWorkflow from '@deepseek-ai/dsh-tool-workflow';
@@ -160,6 +162,20 @@ const entries: Entry[] = [
     workspace: false, schema: ToolPresentation.Config, defaults: {mode: 'native'},
     validate: config => {ToolPresentation.Config(config as unknown as ToolPresentation.Config);},
     mount: async (ctx, config) => {await ctx.plugin(ToolPresentation, ToolPresentation.Config(config as unknown as ToolPresentation.Config));},
+  },
+  {
+    id: 'tool-registry-native', package: '@deepseek-ai/dsh-tool-registry-native', module: NativeRegistry, title: '原生工具注册表',
+    description: '官方原生工具注册表；可按名称白名单限定当前预设向模型暴露的工具（如聊天模式仅保留网页搜索与抓取）。',
+    workspace: false, schema: NativeRegistry.Config, defaults: {},
+    validate: config => {NativeRegistry.Config(config as unknown as NativeRegistry.Config);},
+    mount: async (ctx, config) => {await ctx.plugin(NativeRegistry, NativeRegistry.Config(config as unknown as NativeRegistry.Config));},
+  },
+  {
+    id: 'optional-working-directory-context', package: '@deepseek-ai/dsh-working-directory-context', module: WorkingDirectoryContext, title: '可选工作目录上下文',
+    description: '官方工作目录上下文覆盖项；在聊天模式等场景下设置 required: false 以省略系统提示中的工作目录行。',
+    workspace: false, schema: WorkingDirectoryContext.Config, defaults: {required: true},
+    validate: config => {WorkingDirectoryContext.Config(config as unknown as WorkingDirectoryContext.Config);},
+    mount: async (ctx, config) => {await ctx.plugin(WorkingDirectoryContext, WorkingDirectoryContext.Config(config as unknown as WorkingDirectoryContext.Config));},
   },
   {
     id: 'tool-registry-ptc', package: '@deepseek-ai/dsh-tool-registry-ptc', module: PtcRegistry, title: 'PTC 工具注册表',

@@ -11,13 +11,15 @@ import upstream from '../upstream.lock.json';
 import type {SessionCreateValue,SessionFollowFrame} from '@deepseek-ai/dsh-api-session-controller/types';
 
 /** Sources of DSH 0.2.1 and 0.2.2, which 0.3.0 no longer runs. */
+const rc2='3c8592f5417a5cb74e52832ac656260f3a3b58ee';
 const retired=[
   '86a402200d95fecef4529d969836f1fe13c6cb0d','687f282e8625c6b8d11ff58211a90524be2e4317','1f81c047fc48fa190a683e469daa699857e9afe8','504a01a9578abc2c6f1fb896b1dc322c9fe24f66','b830ec950faba0a46dda564be3e2d854afed94f1',
   '66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db','ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c','38a6a5c965aa99ab525161efb7cc5cf1fe62fced','3f321d32bfe382212a8ed8785c1d47a5a300aa23',
 ];
-test('the pinned 0.3.0-rc.2 runtime runs only 0.3.0-rc.2 revisions, and nothing older',()=>{
-  assert.equal(upstream.commit,'3c8592f5417a5cb74e52832ac656260f3a3b58ee');
+test('the pinned 0.3.0-rc.4 runtime also runs 0.3.0-rc.2 revisions, and nothing older',()=>{
+  assert.equal(upstream.commit,'22a53e17f6b4c38096bfa655da76c46f2f9887b3');
   assert.ok(supportsAgentRuntime(upstream.commit));
+  assert.ok(supportsAgentRuntime(rc2),'rc.4 preserves 0.3.0-rc.2 Session, persistence and tool contracts');
   for(const source of retired)assert.equal(supportsAgentRuntime(source),false,source);
   assert.equal(supportsAgentRuntime('an-earlier-upstream'),false);assert.equal(supportsAgentRuntime('future-unreviewed-runtime'),false);
 });
@@ -124,4 +126,25 @@ test('presets composed with the former optional Team bundle drop its rows; Teams
     {id:'tool-todo',config:{}},
   ]};
   assert.deepEqual(migratePresetSpec(spec).plugins,[{id:'tool-todo',config:{}}]);
+});
+
+test('a Session created under 0.3.0-rc.2 keeps running on 0.3.0-rc.4',{timeout:120_000},async()=>{
+  const directory=await mkdtemp(join(tmpdir(),'weft-upstream-rc2-'));
+  const options={browser:true,scriptPath:'dist/environment-storage-worker.js'};
+  let runtime=createRuntime(directory,options);const api=nativeClient(()=>runtime);
+  const sessionId='rc2-session';
+  const prompt=async(text:string)=>{
+    const stream=await api.follow(sessionId);const snapshot=await stream.next();assert.equal(snapshot.type,'snapshot');
+    try {
+      await api.call('session/prompt',{request:{sessionId,requestId:crypto.randomUUID(),mode:'queue',content:[{type:'text',text}]}});
+      for(;;){const frame=await stream.next();if(frame.type==='event'&&frame.event.type==='turn/end'){assert.equal((frame.event.data as {reason?:{kind:string}}).reason?.kind,'completed');break;}}
+    }finally{await stream.close();}
+  };
+  try {
+    await api.call('session/create',{request:{sessionId}});await prompt('BEFORE_RC4');
+    const seeded=await runtime.dispatchFetch(url('alpha','/_fixture/session-revision'),{method:'POST',body:JSON.stringify({scope:{tenantId:tenantId('alpha'),environmentId:'default',sessionId},commit:rc2})});
+    assert.equal(seeded.status,200);
+    await runtime.dispose();runtime=createRuntime(directory,options);
+    await prompt('AFTER_RC4');
+  }finally{await runtime.dispose();await rm(directory,{recursive:true,force:true});}
 });

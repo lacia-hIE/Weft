@@ -2,8 +2,8 @@
 
 ## 同一云端环境下的本地执行器
 
-0.3.1 起复用 Weft 已连接的本地 DSH。在本机安装原版 DSH 0.3.0-rc.2 和
-`@laciaproject/dsh-local-host@0.6.0`，先按下文连接一次 Weft；随后在本机插件
+0.3.1 起复用 Weft 已连接的本地 DSH。在本机安装原版 DSH 0.3.0-rc.4（或 0.3.0-rc.2）和
+`@laciaproject/dsh-local-host@0.6.1`，先按下文连接一次 Weft；随后在本机插件
 「Superagent 执行器」中配置绝对任务根目录、下拉选择已安装的 Agent 预设及执行权限，
 保存并按需开启「允许接收任务」。模型服务和执行凭据在本机配置。
 
@@ -40,7 +40,7 @@
 同一设备的提示会合并，丢失、旧版服务端或独立配对执行器继续使用原轮询；空闲等待不阻止环境休眠。
 云端 Superagent 需更新到 `0.4.2`，并按原插件审核流程授予「连接」能力。
 
-本地模式支持 **DSH 0.3.0-rc.2**（连接插件 0.6.0）。本机运行原版 `dsh web` 或
+本地模式支持 **DSH 0.3.0-rc.2 与 0.3.0-rc.4**（连接插件 0.6.1）。本机运行原版 `dsh web` 或
 DeepSeek Harness 桌面 App，安装 `@laciaproject/dsh-local-host` Host 组合包；Weft 提供环境目录、设备配对与出站连接中继。
 会话、预设、模型凭据、工作区、Git、终端和插件均由本地 Host 管理。
 
@@ -50,12 +50,12 @@ Client Modules 两者一致，因此无需单独的桌面版本。关闭窗口�
 Weft 中的环境显示离线，Host 重新启动后自动重连。仅依赖 Electron 私有 IPC 的能力（账号登录窗口、更新提示、原生拖放）
 不经过 Weft 中转。
 
-推荐版本为 `0.3.0-rc.2`（npm `next` 标签），它要求 Node 24.22.3 或更高（或 26.13.1+）。执行 `npm install -g @deepseek-ai/dsh@0.3.0-rc.2`；
+推荐版本为 `0.3.0-rc.4`（npm `next` 标签），它要求 Node 24.22.3 或更高（或 26.13.1+）。执行 `npm install -g @deepseek-ai/dsh@0.3.0-rc.4`；
 桌面 App 按自身渠道更新。0.3.0 相对 0.2.2 有破坏性变化，因此不再支持 0.2.2 与 0.2.1 各版本。
-连接插件 **0.6.0** 接受 `0.3.0-rc.2`，0.5.x 只接受 0.2.2，0.4.0 及更早版本只接受 0.2.1；
+连接插件 **0.6.1** 接受 `0.3.0-rc.2` 与 `0.3.0-rc.4`，0.6.0 只接受 `0.3.0-rc.2`，0.5.x 只接受 0.2.2，0.4.0 及更早版本只接受 0.2.1；
 升级 DSH 前先升级连接插件，已有配对配置及本地数据可以保留。插件安装器、Host 和中继使用同一份明确的
 版本清单，未审查的后续版本会被拒绝。CI 安装该 npm 原版，以 `web` 与 `desktop` profile 验证原生
-文件、Git、PTY、界面配对和刷新恢复。云端运行时已升级为 `upstream.lock.json` 固定的 0.3.0-rc.2。
+文件、Git、PTY、界面配对和刷新恢复。云端运行时已升级为 `upstream.lock.json` 固定的 0.3.0-rc.4。
 
 ## 部署者配置 Cloudflare Access
 
@@ -98,12 +98,12 @@ HTTP 正文与原版 Mux 消息都按 32 KiB 分块，每条流最多 16 块未�
 
 ## 用户安装
 
-1. 本机先运行 DSH `0.3.0-rc.2` 的 `dsh web`，或打开同版本的 DeepSeek Harness 桌面 App。
-   0.2.x 及更早版本需要先升级：`npm install -g @deepseek-ai/dsh@0.3.0-rc.2`（Node 24.22.3+ / 26.13.1+），然后重新启动 DSH。
+1. 本机先运行 DSH `0.3.0-rc.4`（或 `0.3.0-rc.2`）的 `dsh web`，或打开同版本的 DeepSeek Harness 桌面 App。
+   0.2.x 及更早版本需要先升级：`npm install -g @deepseek-ai/dsh@0.3.0-rc.4`（Node 24.22.3+ / 26.13.1+），然后重新启动 DSH。
    在 Weft 首页选择「连接本地 DSH」，输入名称并点击「生成配对码」和「复制配对码」。
 2. 在本地原版 DSH 或桌面 App 的「插件」页添加 npm 包 `@laciaproject/dsh-local-host`，
-   或执行 `dsh plugin --profile web add @laciaproject/dsh-local-host@0.6.0`。桌面 App 也可在完全退出后执行
-   `dsh plugin --profile desktop add @laciaproject/dsh-local-host@0.6.0`（需先打开过一次桌面 App 以初始化 profile）。也可下载
+   或执行 `dsh plugin --profile web add @laciaproject/dsh-local-host@0.6.1`。桌面 App 也可在完全退出后执行
+   `dsh plugin --profile desktop add @laciaproject/dsh-local-host@0.6.1`（需先打开过一次桌面 App 以初始化 profile）。也可下载
    页面提供的 `.tgz`，以其绝对路径安装。它原生声明 `dsh.bundle.patch`。
    安装完成后点击「立即启用」。已装过旧名 `@weft/dsh-local-host` 的用户，应先移除旧包再安装新包；配对文件保留。
 3. 在本机「插件」列表打开「Weft 本地连接」（`@laciaproject/dsh-local-host`）的详情页，直接填写「配对码」并点击「保存并连接」，无需重启。

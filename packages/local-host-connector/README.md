@@ -56,7 +56,7 @@ Duplicate hints coalesce, and polling remains the fallback for lost hints, older
 
 The installation instructions below establish the reusable local DSH connection.
 
-A native DSH Host plugin for **DSH 0.3.0-rc.2** (Node 24.22.3 or newer, or 26.13.1+), installed through the original
+A native DSH Host plugin for **DSH 0.3.0-rc.2 and 0.3.0-rc.4** (Node 24.22.3 or newer, or 26.13.1+), installed through the original
 `dsh.bundle.patch` mechanism. Run `dsh web` with its loopback listener. The
 connector opens an outbound TLS WebSocket to your Weft deployment; no inbound
 port or local certificate is needed with the default HTTP loopback listener.
@@ -64,19 +64,19 @@ Install it in the `dsh web` profile or in DeepSeek Harness Desktop: Desktop's Ho
 with its `desktop` profile on a random loopback port, so the connector works unchanged. While Desktop is fully
 quit or restarting for an update, the Weft environment shows offline and reconnects when the Host starts.
 
-Connector 0.6.0 accepts DSH 0.3.0-rc.2. 0.3.0 changes Host contracts incompatibly (session store/data split,
+Connector 0.6.1 accepts DSH 0.3.0-rc.2 and 0.3.0-rc.4. 0.3.0 changes Host contracts incompatibly (session store/data split,
 `models/*` and `desktopFiles/*` Remote namespaces, `tool-registry-native` / `tool-registry-ptc`), so 0.2.2 releases
 are no longer accepted, and connector 0.5.x or earlier does not accept 0.3.0. Upgrade the connector before upgrading
 DSH; existing pairing files can be kept. Install the supported version explicitly with
-`npm install -g @deepseek-ai/dsh@0.3.0-rc.2`.
+`npm install -g @deepseek-ai/dsh@0.3.0-rc.4`.
 Untested releases remain rejected by both the native installer and the relay.
 
 1. In Weft, choose **连接本地 DSH**, generate a connection and copy its pairing code.
 2. Install `@laciaproject/dsh-local-host` from the native DSH Plugins page.
    Select **Enable now** when installation completes.
    The downloadable tarball remains available for offline installation by absolute path.
-   CLI: `dsh plugin --profile web add @laciaproject/dsh-local-host@0.6.0`, or for Desktop (fully quit, opened once
-   before) `dsh plugin --profile desktop add @laciaproject/dsh-local-host@0.6.0`.
+   CLI: `dsh plugin --profile web add @laciaproject/dsh-local-host@0.6.1`, or for Desktop (fully quit, opened once
+   before) `dsh plugin --profile desktop add @laciaproject/dsh-local-host@0.6.1`.
 3. Open **Plugins → Weft local connection** (`@laciaproject/dsh-local-host`) on the local DSH page, paste the code
    and select **Save and connect**. The plugin saves settings on this computer;
    no JSON download, manual file editing or restart is needed. Settings survive
@@ -88,7 +88,7 @@ Untested releases remain rejected by both the native installer and the relay.
 4. Return to Weft. The environment becomes available when DSH connects.
 
 Older DSH versions, including every 0.2.x release, must be upgraded first:
-`npm install -g @deepseek-ai/dsh@0.3.0-rc.2`, then restart `dsh web`.
+`npm install -g @deepseek-ai/dsh@0.3.0-rc.4`, then restart `dsh web`.
 The connector reports an upgrade instruction when the Host cannot publish its release identity.
 
 If an earlier tarball installed `@weft/dsh-local-host`, remove that bundle before

@@ -2,7 +2,15 @@
 
 Application versions use `vX.Y.Z`; local connector versions are independent. See [release policy](docs/releases.md). Entries describe released behavior; planned work does not imply availability.
 
-## [0.3.0-rc.2](https://github.com/lacia-hIE/Weft/releases/tag/v0.3.0-rc.2) — Unreleased / 未发布
+## [0.3.0-rc.4](https://github.com/lacia-hIE/Weft/releases/tag/v0.3.0-rc.4) — Unreleased / 未发布
+
+- Targets DSH `0.3.0-rc.4` (`22a53e17f6b4c38096bfa655da76c46f2f9887b3`). Session, persistence, tool, and Loader contracts stay compatible with `0.3.0-rc.2`, so `0.3.0-rc.2` Sessions continue running on `0.3.0-rc.4`; `0.2.2` and `0.2.1` Sessions remain read-only. Adopts upstream `chat` preset tool/context filtering (`tool-registry-native`, `optional-working-directory-context`), blocking user-question timeout endpoints (`userQuestions/watchTimeout`, `userQuestions/holdTimeout`), and optional runtime bash `description`. Both container image tags change; publish them before deploying.
+- 适配 DSH `0.3.0-rc.4`（`22a53e17f6b4c38096bfa655da76c46f2f9887b3`）。会话、持久化、工具与 Loader 契约与 `0.3.0-rc.2` 兼容，因此 `0.3.0-rc.2` 时期创建的会话在 `0.3.0-rc.4` 上继续运行；`0.2.2` 与 `0.2.1` 会话仍为只读。同步上游 `chat` 预设工具/目录过滤（`tool-registry-native`、`optional-working-directory-context`）、阻塞式提问超时端点（`userQuestions/watchTimeout`、`userQuestions/holdTimeout`）及 `tool-bash` 运行时可选 `description`。两份容器镜像标签均有变化，部署前需发布。
+
+- Built-in `@weft/dsh-im` (`0.11.7`) uses lightweight turn-only Session follow (`view: 'turns'`, `afterSeq`) alongside $O(N)$ SSE decoding (8 MiB cap) and a 2000 ms environment plugin CPU budget to prevent delivery failures on large Sessions, and adds activity-adaptive WeChat polling (5s active → 30s → 90s → idle interval). Local connector `0.6.1` supports DSH `0.3.0-rc.2` and `0.3.0-rc.4` (Node `^24.22.3 || >=26.13.1`).
+- 内置 `@weft/dsh-im`（`0.11.7`）启用轻量回合流过滤（`view: 'turns'`、`afterSeq`），配合 $O(N)$ SSE 解码（8 MiB 上限）与 2000 ms 环境插件 CPU 预算根治大历史会话回传失败，并新增微信按活跃度动态轮询（活跃 5 秒 → 30 秒 → 90 秒 → 空闲间隔）。本地连接插件 `0.6.1` 支持 DSH `0.3.0-rc.2` 与 `0.3.0-rc.4`（Node `^24.22.3 || >=26.13.1`）。
+
+## [0.3.0-rc.2](https://github.com/lacia-hIE/Weft/releases/tag/v0.3.0-rc.2) — 2026-12-16
 
 - Targets DSH `0.3.0-rc.2` (`3c8592f5417a5cb74e52832ac656260f3a3b58ee`). 0.3.0 changes Session storage wiring, Remote namespaces (`models/*`, `desktopFiles/*`, `fileReferences/*`), tool registries (`tool-registry-native` / `tool-registry-ptc`), React 19 client modules, and preset rows, so Sessions created under 0.2.2 (and 0.2.1) keep readable history but no longer execute. Custom presets automatically migrate `tool-executor-ptc` → `tool-registry-ptc` and `tool-office` → `tool-document`. Both container image tags change; publish them before deploying.
 - 适配 DSH `0.3.0-rc.2`（`3c8592f5417a5cb74e52832ac656260f3a3b58ee`）。0.3.0 调整了会话存储装配、Remote 命名空间（`models/*`、`desktopFiles/*`、`fileReferences/*`）、工具注册表（`tool-registry-native` / `tool-registry-ptc`）、React 19 客户端模块与预设行，因此 0.2.2（及 0.2.1）时期创建的会话保留可读历史但不再继续运行。自定义预设自动将 `tool-executor-ptc` 迁移为 `tool-registry-ptc`、将 `tool-office` 迁移为 `tool-document`。两份容器镜像标签均有变化，部署前需发布。
