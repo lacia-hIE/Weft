@@ -2,7 +2,15 @@
 
 Application versions use `vX.Y.Z`; local connector versions are independent. See [release policy](docs/releases.md). Entries describe released behavior; planned work does not imply availability.
 
-## [0.3.0-rc.4](https://github.com/lacia-hIE/Weft/releases/tag/v0.3.0-rc.4) — Unreleased / 未发布
+## [0.3.0-rc.5](https://github.com/lacia-hIE/Weft/releases/tag/v0.3.0-rc.5) — Unreleased / 未发布
+
+- Targets DSH `0.3.0-rc.5` (`42235f1263a2e7bd2e07617d27f498dcbb77a261`). Session, persistence, tool, and Loader contracts stay compatible with `0.3.0-rc.4` and `0.3.0-rc.2`, so Sessions from both releases continue running on `0.3.0-rc.5`; `0.2.2` and `0.2.1` Sessions remain read-only. Inherits upstream `ui-tool` backgrounded shell card rendering and `tool-pwsh` optional runtime `description`. Both container image tags change; publish them before deploying.
+- 适配 DSH `0.3.0-rc.5`（`42235f1263a2e7bd2e07617d27f498dcbb77a261`）。会话、持久化、工具与 Loader 契约与 `0.3.0-rc.4`、`0.3.0-rc.2` 兼容，两个版本的已有会话在 `0.3.0-rc.5` 上继续运行；`0.2.2` 与 `0.2.1` 会话仍为只读。继承上游 `ui-tool` 后台 shell 卡片展示与 `tool-pwsh` 运行时可选 `description` 修复。两份容器镜像标签均有变化，部署前需发布。
+
+- Fixes a cross-colo RPC race in `SessionDO.nativeCreate` by awaiting `trackSession` before `nativeSyncSessionSummaries`, and updates built-in `@weft/dsh-im` (`0.11.8`) to log session creation errors. Local connector `0.6.2` supports DSH `0.3.0-rc.2`, `0.3.0-rc.4`, and `0.3.0-rc.5` (Node `^24.22.3 || >=26.13.1`).
+- 修复 `SessionDO.nativeCreate` 中 `trackSession` 与 `nativeSyncSessionSummaries` 并行的跨机房竞态；内置 `@weft/dsh-im`（`0.11.8`）补充建会话失败告警日志。本地连接插件 `0.6.2` 支持 DSH `0.3.0-rc.2`、`0.3.0-rc.4` 与 `0.3.0-rc.5`（Node `^24.22.3 || >=26.13.1`）。
+
+## [0.3.0-rc.4](https://github.com/lacia-hIE/Weft/releases/tag/v0.3.0-rc.4) — 2026-12-23
 
 - Targets DSH `0.3.0-rc.4` (`22a53e17f6b4c38096bfa655da76c46f2f9887b3`). Session, persistence, tool, and Loader contracts stay compatible with `0.3.0-rc.2`, so `0.3.0-rc.2` Sessions continue running on `0.3.0-rc.4`; `0.2.2` and `0.2.1` Sessions remain read-only. Adopts upstream `chat` preset tool/context filtering (`tool-registry-native`, `optional-working-directory-context`), blocking user-question timeout endpoints (`userQuestions/watchTimeout`, `userQuestions/holdTimeout`), and optional runtime bash `description`. Both container image tags change; publish them before deploying.
 - 适配 DSH `0.3.0-rc.4`（`22a53e17f6b4c38096bfa655da76c46f2f9887b3`）。会话、持久化、工具与 Loader 契约与 `0.3.0-rc.2` 兼容，因此 `0.3.0-rc.2` 时期创建的会话在 `0.3.0-rc.4` 上继续运行；`0.2.2` 与 `0.2.1` 会话仍为只读。同步上游 `chat` 预设工具/目录过滤（`tool-registry-native`、`optional-working-directory-context`）、阻塞式提问超时端点（`userQuestions/watchTimeout`、`userQuestions/holdTimeout`）及 `tool-bash` 运行时可选 `description`。两份容器镜像标签均有变化，部署前需发布。

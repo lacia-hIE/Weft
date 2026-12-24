@@ -1,8 +1,8 @@
 # Harness 兼容性与维护
 
-当前目标为 **DSH `0.3.0-rc.4`**，提交 `22a53e17f6b4c38096bfa655da76c46f2f9887b3`。这是固定的适配基线，不随 npm `latest` 或上游分支自动更新；云端内核、原版前端和 Remote ABI 一起升级。
+当前目标为 **DSH `0.3.0-rc.5`**，提交 `42235f1263a2e7bd2e07617d27f498dcbb77a261`。这是固定的适配基线，不随 npm `latest` 或上游分支自动更新；云端内核、原版前端和 Remote ABI 一起升级。
 
-0.3.0 相对 0.2.2 含破坏性变化（会话存储与持久化拆分、`models/*` 与 `desktopFiles/*` Remote 命名空间、`tool-registry-native` / `tool-registry-ptc`、React 19 客户端模块与预设定义），云端运行时不执行 0.2.2 及 0.2.1 来源的修订，旧会话保留可读的 V4 历史；0.3.0-rc.2 来源的修订在 0.3.0-rc.4 上继续执行。本地 Host 连接插件 0.6.1 接受 `0.3.0-rc.2` 与 `0.3.0-rc.4`，连接协议仍为 3。CI 启动 npm 发布的原版 Web Host，并以 `desktop` profile 验证桌面 Host 启动方式、原生文件、Git、PTY 与刷新恢复；它要求 Node `^24.22.3 || >=26.13.1`。`engines.dsh` 仍是安装器、Host、中继及 UI 共用的精确清单，不接受未经审查的后续版本。
+0.3.0 相对 0.2.2 含破坏性变化（会话存储与持久化拆分、`models/*` 与 `desktopFiles/*` Remote 命名空间、`tool-registry-native` / `tool-registry-ptc`、React 19 客户端模块与预设定义），云端运行时不执行 0.2.2 及 0.2.1 来源的修订，旧会话保留可读的 V4 历史；0.3.0-rc.2 与 0.3.0-rc.4 来源的修订在 0.3.0-rc.5 上继续执行。本地 Host 连接插件 0.6.2 接受 `0.3.0-rc.2`、`0.3.0-rc.4` 与 `0.3.0-rc.5`，连接协议仍为 3。CI 启动 npm 发布的原版 Web Host，并以 `desktop` profile 验证桌面 Host 启动方式、原生文件、Git、PTY 与刷新恢复；它要求 Node `^24.22.3 || >=26.13.1`。`engines.dsh` 仍是安装器、Host、中继及 UI 共用的精确清单，不接受未经审查的后续版本。
 
 upstream.lock.json 固定 commit。服务端插件、模型协议、浏览器内核、UI 控件与样式从同一份源码构建。prepare-upstream.mjs 保留用户现有 checkout，必要时使用独立固定副本；所有公共及内部导入均指向同一副本。管理的副本若版本不匹配或有 tracked 修改则停止。升级需显式审查兼容契约。
 
@@ -32,6 +32,17 @@ Weft 实现 Access、DO 存储、Workspace FileSystem、凭据、HTTP/SSE 和发
 vendor 使用独立声明；上游 repeat-tool-reminder 的 broad-union 类型问题、仅类型引用的 Node Gateway 也通过声明边界消费。生产仍打包原始模块，Weft 核心代码保持严格检查，相关行为由 workerd 测试覆盖。
 
 Cordis 兼容不自动提供浏览器、Node 主机、进程或真实 Shell 能力。扩展任意生态包时先判定宿主需求，建立适配与验收后加入目录。
+
+## 0.3.0-rc.4 → 0.3.0-rc.5 的兼容范围
+
+0.3.0-rc.4（`22a53e17f6b4c38096bfa655da76c46f2f9887b3`）→ 0.3.0-rc.5（`42235f1263a2e7bd2e07617d27f498dcbb77a261`）保持 V4 会话日志、持久化、预设、工具执行与 Loader 契约完全兼容，`packages/harness-runtime/src/revision.ts` 将 rc.4 与 rc.2 均列为已审查来源，已有 rc.2 / rc.4 会话在 rc.5 运行时继续执行。
+
+| 上游变化 | Weft 适配 |
+| --- | --- |
+| `ui-tool` 转为后台作业的 shell 结果保持通用卡片展示，不再误报为已完成 | 随原版前端构建直接生效 |
+| `tool-pwsh` 执行与回放允许省略 `description`（模型 schema 仍要求） | 云端 Linux 不运行 Windows PowerShell；本地 DSH 通过 `@laciaproject/dsh-local-host` `0.6.2` 支持 `0.3.0-rc.5` |
+
+依赖没有变化。两份容器镜像标签因固定提交变化而更新。
 
 ## 0.3.0-rc.2 → 0.3.0-rc.4 的兼容范围
 
