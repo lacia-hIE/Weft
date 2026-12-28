@@ -1,3 +1,4 @@
+import { AttachmentError } from '@deepseek-ai/dsh-attachment';
 import { LlmError } from '@deepseek-ai/dsh-llm';
 import { safeProviderError } from '../../native-models/src/index.ts';
 export {
@@ -20,6 +21,18 @@ export interface TurnFailure { code: string; message: string; status: number }
 export function turnFailure(error: unknown): TurnFailure {
   if (error instanceof AggregateError) return turnFailure(error.errors[0]);
   if (error instanceof ModelConfigurationError) return { code: error.code, message: error.message, status: 503 };
+  if (error instanceof AttachmentError) return { code: error.code, message: error.message, status: 400 };
+  if (
+    error instanceof Error
+    && error.name === 'AgUiMediaError'
+    && 'code' in error
+    && typeof (error as { code?: unknown }).code === 'string'
+  ) {
+    const status = 'status' in error && typeof (error as { status?: unknown }).status === 'number'
+      ? (error as { status: number }).status
+      : 400;
+    return { code: (error as { code: string }).code, message: error.message, status };
+  }
   if (error instanceof LlmError) {
     const safe = safeProviderError(error);
     if (safe.code === 'MISSING_CREDENTIAL') return { code: 'MODEL_NOT_CONFIGURED', message: safe.message, status: 503 };

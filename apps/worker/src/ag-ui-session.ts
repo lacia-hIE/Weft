@@ -1,12 +1,13 @@
-import type {AGUIEvent, Message, RunAgentInput, ToolMessage} from '@ag-ui/core';
+import type {AGUIEvent, ContentPart, Message, RunAgentInput, ToolMessage} from '@ag-ui/core';
 import {EventSchema} from '@ag-ui/core/schemas';
 import {AgUiRunEncoder, generateRunId, type AgUiEvent, type PendingInterrupt, type RuntimeEvent, type InterruptResolutionInput} from '../../../packages/runtime-protocol/src/index.ts';
-import {agUiContext, agUiMessageText, type AgUiClientInput, type AgUiClientToolResult} from '../../../packages/runtime-protocol/src/standard-ag-ui.ts';
+import {agUiContext, agUiMessageText, contentHasAgUiMedia, type AgUiClientInput, type AgUiClientToolResult} from '../../../packages/runtime-protocol/src/standard-ag-ui.ts';
 
 export interface AgUiExecution {
   id: string;
   input: RunAgentInput;
   text: string;
+  parts?: readonly ContentPart[];
   encoder: AgUiRunEncoder;
   signal: AbortSignal;
   client: AgUiClientInput;
@@ -67,7 +68,12 @@ function conflict(code: string, message: string, status = 409): Response {
 }
 
 function toolResult(message: ToolMessage): AgUiClientToolResult {
-  return {text: agUiMessageText(message), ...(message.error ? {error: message.error} : {})};
+  const parts = Array.isArray(message.content) ? message.content : undefined;
+  return {
+    text: agUiMessageText(message),
+    ...(parts ? {parts} : {}),
+    ...(message.error ? {error: message.error} : {}),
+  };
 }
 
 function interruptResolution(interrupt: PendingInterrupt, entry: NonNullable<RunAgentInput['resume']>[number]): InterruptResolutionInput | undefined {
@@ -104,8 +110,10 @@ export class StandardAgUiSession {
     // A caller can initialize a thread with history or ambient state alone. An expired tool
     // handoff must not silently execute the same tool again.
     if (previous?.status === 'paused' && !prompt) return conflict('CONTINUATION_EXPIRED', 'The previous execution expired before the client returned its result');
+    const promptParts = prompt && Array.isArray(prompt.content) ? prompt.content : undefined;
+    const hasMedia = contentHasAgUiMedia(promptParts);
     const text = prompt ? agUiMessageText(prompt) : 'Continue the conversation using the supplied context.';
-    if (!text.trim() || text.length > 32_768) return conflict('INVALID_INPUT', 'The user prompt must contain 1–32768 characters', 400);
+    if ((!hasMedia && !text.trim()) || text.length > 32_768) return conflict('INVALID_INPUT', 'The user prompt must contain 1–32768 characters', 400);
     const history = fresh.filter(message => message !== prompt);
     const id = generateRunId();
     const active: ActiveRun = {
@@ -119,7 +127,7 @@ export class StandardAgUiSession {
     const operation = (async () => {
       try {
         if (active.cancelled) {if (this.active === active) this.active = undefined; return;}
-        const terminal = await host.start({id, input, text, encoder: active.encoder, signal: active.abort.signal, client: active.client,
+        const terminal = await host.start({id, input, text, ...(promptParts ? {parts: promptParts} : {}), encoder: active.encoder, signal: active.abort.signal, client: active.client,
           emit: events => this.publish(active, events), interrupt: interruption => {active.interrupts.set(interruption.id, interruption); this.schedulePause(active);},
           resolved: interruptId => {active.interrupts.delete(interruptId);},
         });
@@ -253,8 +261,9 @@ export class StandardAgUiSession {
     }
     if (event.type === 'RUN_FINISHED') {
       this.close(active, {...event, threadId: segment.input.threadId, runId: segment.input.runId}, 'completed');
-    } else if (event.type === 'RUN_ERROR') this.close(active, event, 'failed');
-    else this.send(segment, event);
+    } else if (event.type === 'RUN_ERROR') {
+      this.close(active, {...event, threadId: segment.input.threadId, runId: segment.input.runId}, 'failed');
+    } else this.send(segment, event);
   }
 
   private failStream(active: ActiveRun, error: unknown): void {

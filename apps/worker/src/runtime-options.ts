@@ -31,7 +31,7 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop';
 import {mcpEntries, reconcileMcpServers} from '../../../packages/native-mcp/src/index.ts';
 import type {EntryOptions} from '@deepseek-ai/cordis-plugin-loader';
 import {updateVolatile} from '@deepseek-ai/cosmokit';
-import {mountNativeAttachments} from '../../../packages/native-attachments/src/index.ts';
+import {mountHeadlessAttachments, mountNativeAttachments} from '../../../packages/native-attachments/src/index.ts';
 import {mountSessionExport} from '../../../packages/harness-runtime/src/session-export.ts';
 import {mountEnvironmentPlugins} from '../../../packages/native-composition/src/lifecycle.ts';
 import {WorkspaceServices} from '../../../packages/workspace/src/services.ts';
@@ -206,6 +206,7 @@ export async function sessionRuntime(env: Env, storage: DurableObjectStorage, sc
           mountGitPromptContext(ctx, () => context.git, workspaceId);
         }
         if (presentation) await mountNativeAttachments(ctx, {storage, scope: workspace, sessionId: scope.sessionId, getTransport: () => env.WORKSPACES.getByName(workspaceAddress(workspace)), ...(env.IMAGES ? {images: env.IMAGES} : {})});
+        else await mountHeadlessAttachments(ctx, {scope: workspace, sessionId: scope.sessionId, getTransport: () => env.WORKSPACES.getByName(workspaceAddress(workspace)), ...(env.IMAGES ? {images: env.IMAGES} : {})});
         if (presentation) await mountSessionExport(ctx);
         if (presentation) {
           await ctx.plugin(WorkspaceServices, {scope: workspace, transport: env.WORKSPACES.getByName(workspaceAddress(workspace)), resolve: async (id: string) => {

@@ -6,7 +6,8 @@ import { RemoteError } from '@deepseek-ai/dsh-typert-protocol';
 import { openHarnessSession, type RuntimeOptions, type HarnessSessionHost } from '../../../packages/harness-runtime/src/runtime.ts';
 import { turnFailure, type TurnFailure, type TurnTimeouts } from '../../../packages/model-provider/src/index.ts';
 import {resolvePromptFileReceipts} from '../../../.generated/official-prompt-files.ts';
-import {AttachmentError} from '@deepseek-ai/dsh-attachment';
+import {AttachmentError, type AdmittedPromptContentPart} from '@deepseek-ai/dsh-attachment';
+import type {Context} from '@deepseek-ai/cordis';
 import type {} from '../../../packages/native-attachments/src/index.ts';
 import { TurnWatchdog } from './turn-watchdog.ts';
 
@@ -161,6 +162,28 @@ export class NativeSessionHost {
       this.watch();
       // Native inbox splices are durable admission, even before the message is
       // consumed by a running turn. No model await is held by the prompt RPC.
+      await this.ctx.get('sessionPersistence')?.flush();
+      this.changed();
+    });
+  }
+  /** Admit pre-resolved multimodal content (e.g. AG-UI ContentPart[]) directly into this live native Session. */
+  async promptAdmitted(requestId: string, admit: (ctx: Context) => Promise<readonly AdmittedPromptContentPart[]>, mode: 'queue' | 'steer' = 'queue'): Promise<void> {
+    await this.serialized(async () => {
+      if (this.closed) throw new NativeHostReplacedError('Native host was replaced before admission');
+      if (this.seen(requestId)) return;
+      if (this.agent.inbox.nextTurn.length + this.agent.inbox.nextStep.length >= 32) throw new RemoteError('session/agent-busy', 'Session inbox is full', {reason: 'queue-full'});
+      await this.options.beforeAssembly?.();
+      this.agent.ctx.fiber.assertActive();
+      const content = await admit(this.ctx);
+      if (!content.some(block => block.type !== 'text' || block.text.trim().length)) {
+        throw new RemoteError('gateway/bad-request', 'Prompt content is empty', {});
+      }
+      if (this.closed) throw new NativeHostReplacedError('Native host was replaced during attachment admission');
+      this.agent.ctx.fiber.assertActive();
+      const message = createUserMessage({content: [...content], source: {kind: 'user', rpcId: requestId}});
+      if (mode === 'steer') this.agent.steer(message);
+      else this.agent.followup(message);
+      this.watch();
       await this.ctx.get('sessionPersistence')?.flush();
       this.changed();
     });

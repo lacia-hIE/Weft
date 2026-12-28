@@ -4,11 +4,12 @@ import {id as resourceId} from '../../../packages/control-plane/src/contracts.ts
 import {controlFor, controlScope} from '../../../packages/control-plane/src/object.ts';
 import {sessionAddress, type SessionScope} from '../../../packages/tenant/src/index.ts';
 import {standardAgUiInputSchema} from '../../../packages/runtime-protocol/src/standard-ag-ui.ts';
+import {IMAGE_PROMPT_BODY_BYTES} from '../../../packages/native-attachments/src/image-policy.ts';
 import {createRuntimeSession} from './api-runs.ts';
 import {readJson} from './http.ts';
 import type {Env} from './index.ts';
 
-const maxInputBytes = 2 * 1024 * 1024;
+const maxInputBytes = IMAGE_PROMPT_BODY_BYTES;
 export const agUiPath = /^\/api\/v1\/(?:agents\/([^/]+)\/)?ag-ui(\/ws)?$/;
 
 export function agUiCors(response: Response): Response {

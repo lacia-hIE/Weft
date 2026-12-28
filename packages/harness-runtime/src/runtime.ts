@@ -1,5 +1,6 @@
 import { Context } from '@deepseek-ai/cordis';
 import { type Agent, type AssistantStreamFrame, type AgentCancelCause, type AgentSetup } from '@deepseek-ai/dsh-agent';
+import type { AdmittedPromptContentPart } from '@deepseek-ai/dsh-attachment';
 import AgentLoop from '@deepseek-ai/dsh-agent-loop';
 import { mountOfficialProfile } from '../../native-profile/src/loader.ts';
 import { createUserMessage, type LlmAdapter } from '@deepseek-ai/dsh-llm';
@@ -23,7 +24,9 @@ export interface RuntimeOptions {
   profileEnablement?: import('../../harness-profile/src/management.ts').ProfileEnablement;
   requestId?: import('@deepseek-ai/dsh-api-session-controller/types').SessionRequestId;
   clientTimeZone?: string;
-  promptContent?: readonly {type: 'text'; text: string}[];
+  promptContent?: readonly AdmittedPromptContentPart[];
+  /** Resolve multimodal prompt content once the Session's AttachmentStore is mounted. */
+  admitPromptContent?: (ctx: Context) => Promise<readonly AdmittedPromptContentPart[]>;
   persona: string;
   model: { provider: string; model: string; maxTokens?:number };
   /** A single adapter for `model.provider`; used only when `mountModels` is absent. */
@@ -155,7 +158,12 @@ export async function runHarnessTurn(options: RuntimeOptions, input: string): Pr
     options.signal?.addEventListener('abort', cancel, {once: true});
     const failures: unknown[] = [];
     ctx.on('agent/error', ({error}) => { failures.push(error); });
-    agent.followup(createUserMessage({content: options.promptContent ? [...options.promptContent] : [{type: 'text', text: input}], source: {kind: 'user', ...(options.requestId !== undefined ? {rpcId: options.requestId} : {}), ...(options.clientTimeZone !== undefined ? {clientTimeZone: options.clientTimeZone} : {})}}));
+    const content = options.admitPromptContent
+      ? await options.admitPromptContent(ctx)
+      : options.promptContent
+        ? options.promptContent
+        : [{type: 'text' as const, text: input}];
+    agent.followup(createUserMessage({content: [...content], source: {kind: 'user', ...(options.requestId !== undefined ? {rpcId: options.requestId} : {}), ...(options.clientTimeZone !== undefined ? {clientTimeZone: options.clientTimeZone} : {})}}));
     try { await agent.whenIdle(); } finally { options.signal?.removeEventListener('abort', cancel); }
     await ctx.get('sessionPersistence')?.flush();
     options.signal?.throwIfAborted();

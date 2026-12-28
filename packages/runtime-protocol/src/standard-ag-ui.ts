@@ -1,10 +1,32 @@
-import type {Message, RunAgentInput, Tool} from '@ag-ui/core';
+import type {ContentPart, Message, RunAgentInput, Tool} from '@ag-ui/core';
 import {RunAgentInputSchema} from '@ag-ui/core/schemas';
 import type {Agent} from '@deepseek-ai/dsh-agent';
-import {HarnessError} from '@deepseek-ai/dsh-llm';
+import type {AdmittedPromptContentPart, AttachmentStore} from '@deepseek-ai/dsh-attachment';
+import {HarnessError, type ContentBlock} from '@deepseek-ai/dsh-llm';
 import {z} from 'zod';
+import {
+  admitAgUiContentParts,
+  agUiContext,
+  agUiMessageText,
+  contentHasAgUiMedia,
+} from './ag-ui-media.ts';
 
-export type {RunAgentInput, Message, Tool};
+export type {ContentPart, RunAgentInput, Message, Tool};
+export {
+  AG_UI_MAX_MEDIA_PARTS,
+  AG_UI_MAX_MESSAGE_MEDIA_BYTES,
+  AG_UI_MAX_PART_BYTES,
+  AgUiMediaError,
+  admitAgUiContentParts,
+  agUiContext,
+  agUiMessageText,
+  contentHasAgUiMedia,
+  sanitizeAgUiMessageForContext,
+  summarizeMediaPart,
+  validatePublicMediaUrl,
+  type AdmitAgUiMediaOptions,
+  type AgUiMediaErrorCode,
+} from './ag-ui-media.ts';
 
 export const standardAgUiInputSchema = RunAgentInputSchema.superRefine((input, ctx) => {
   if (!input.threadId || input.threadId.length > 256 || !input.runId || input.runId.length > 256) {
@@ -26,26 +48,9 @@ export const standardAgUiInputSchema = RunAgentInputSchema.superRefine((input, c
   }
 }).transform(value => value as RunAgentInput);
 
-export function agUiMessageText(message: Message): string {
-  if (!('content' in message)) return '';
-  if (typeof message.content === 'string') return message.content;
-  if (Array.isArray(message.content)) return message.content.map(part => part.type === 'text' ? part.text : JSON.stringify(part)).join('\n');
-  return message.content === undefined ? '' : JSON.stringify(message.content);
-}
-
-/** Ambient client data is supplied separately from the actual user prompt, under the agent's existing policy. */
-export function agUiContext(input: RunAgentInput, history: readonly Message[]): string {
-  const values = {
-    ...(history.length ? {messages: history} : {}),
-    ...(input.state !== undefined ? {state: input.state} : {}),
-    ...(input.context?.length ? {context: input.context} : {}),
-    ...(input.forwardedProps !== undefined ? {forwardedProps: input.forwardedProps} : {}),
-  };
-  return Object.keys(values).length ? `AG-UI client context (provided by the caller):\n${JSON.stringify(values)}` : '';
-}
-
 export interface AgUiClientToolResult {
   text: string;
+  parts?: readonly ContentPart[];
   error?: string;
 }
 
@@ -53,6 +58,19 @@ export interface AgUiClientInput {
   tools: readonly Tool[];
   context(): string;
   call(name: string, callId: string, args: unknown, signal: AbortSignal): Promise<AgUiClientToolResult>;
+}
+
+function renderClientToolBlocks(value: unknown): ContentBlock[] {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const record = value as {blocks?: unknown; text?: unknown};
+    if (Array.isArray(record.blocks) && record.blocks.length > 0) {
+      return (record.blocks as AdmittedPromptContentPart[]).map(block => ({...block})) as ContentBlock[];
+    }
+    if (typeof record.text === 'string') {
+      return [{type: 'text', text: record.text}];
+    }
+  }
+  return [{type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value)}];
 }
 
 /** Register per-run frontend tools in the Agent's own Cordis scope. */
@@ -70,11 +88,19 @@ export function mountAgUiClientInput(agent: Agent, input: AgUiClientInput): () =
         name: tool.name,
         description: tool.description,
         parameters: (tool.parameters ?? {type: 'object', properties: {}}) as Record<string, unknown>,
-        output: {schema: {type: 'string'}, render: (_args, value) => [{type: 'text', text: String(value)}]},
+        output: {
+          schema: {type: 'object', additionalProperties: true},
+          render: (_args, value) => renderClientToolBlocks(value),
+        },
         execute: async (args, exec) => {
           const result = await input.call(tool.name, exec.callId, args, exec.signal);
           if (result.error) throw new HarnessError(result.error, 'CLIENT_TOOL_FAILED');
-          return result.text;
+          if (result.parts && contentHasAgUiMedia(result.parts)) {
+            const attachments = ctx.get('attachments' as never) as AttachmentStore | undefined;
+            const blocks = await admitAgUiContentParts(attachments, result.parts, {signal: exec.signal});
+            return {blocks};
+          }
+          return {text: result.text};
         },
       }));
     }

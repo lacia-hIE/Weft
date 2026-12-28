@@ -34,7 +34,14 @@ import {
   type SessionVisibility,
 } from '../../../packages/runtime-protocol/src/index.ts';
 import {RUNTIME_STATE_EVENTS, summarizeInterrupt, type WeftRuntimeBridgeOptions} from '../../../packages/runtime-protocol/src/bridge-plugin.ts';
-import {mountAgUiClientInput, standardAgUiInputSchema, type AgUiClientInput} from '../../../packages/runtime-protocol/src/standard-ag-ui.ts';
+import {
+  admitAgUiContentParts,
+  contentHasAgUiMedia,
+  mountAgUiClientInput,
+  standardAgUiInputSchema,
+  type AgUiClientInput,
+  type ContentPart,
+} from '../../../packages/runtime-protocol/src/standard-ag-ui.ts';
 import {StandardAgUiSession, type AgUiExecution} from './ag-ui-session.ts';
 import type {WaterfallOutcome} from '../../../packages/harness-runtime/src/remote-waterfalls.ts';
 import {
@@ -742,7 +749,7 @@ export class SessionDO extends DurableObject<Env> {
     input: SessionScope,
     text: string,
     requestId: string,
-    hooks: Pick<RuntimeOptions, 'onEvent' | 'onFrame'> & Pick<WeftRuntimeBridgeOptions, 'onInterruptRaised' | 'onStateChange'> & {clientInput?: AgUiClientInput} = {},
+    hooks: Pick<RuntimeOptions, 'onEvent' | 'onFrame'> & Pick<WeftRuntimeBridgeOptions, 'onInterruptRaised' | 'onStateChange'> & {clientInput?: AgUiClientInput; promptParts?: readonly ContentPart[]} = {},
     modelOverride?: RunModelOverride,
     workspaceId?: string,
   ): Promise<TurnResult> {
@@ -781,18 +788,23 @@ export class SessionDO extends DurableObject<Env> {
             });
           }
           const startSeq = host.agent.session.seq - 1;
-          const { request: promptRequest } = sessionRemote.methods['session/prompt']
-            .input({ strict: true })
-            .create()
-            .parse({
-              request: {
-                sessionId: scope.sessionId,
-                requestId,
-                content: [{ type: 'text', text }],
-                mode: 'queue',
-              },
-            });
-          await host.prompt(promptRequest);
+          if (hooks.promptParts && contentHasAgUiMedia(hooks.promptParts)) {
+            const parts = hooks.promptParts;
+            await host.promptAdmitted(requestId, ctx => admitAgUiContentParts(ctx.attachments, parts, {signal: controller.signal}), 'queue');
+          } else {
+            const { request: promptRequest } = sessionRemote.methods['session/prompt']
+              .input({ strict: true })
+              .create()
+              .parse({
+                request: {
+                  sessionId: scope.sessionId,
+                  requestId,
+                  content: [{ type: 'text', text }],
+                  mode: 'queue',
+                },
+              });
+            await host.prompt(promptRequest);
+          }
           await host.whenIdle();
           await this.ctx.storage.sync();
           const committed = host.agent.session.snapshotEvents().filter(event => event.seq > startSeq);
@@ -830,6 +842,7 @@ export class SessionDO extends DurableObject<Env> {
     hooks: Pick<RuntimeOptions, 'onEvent' | 'onFrame'> & {
       mountBridge?: (ctx: Context) => void;
       clientInput?: AgUiClientInput;
+      promptParts?: readonly ContentPart[];
     } = {},
     allowWorkspaceOverride = false,
     modelOverride?: RunModelOverride,
@@ -891,8 +904,12 @@ export class SessionDO extends DurableObject<Env> {
             id: scope.sessionId, title: text.slice(0, 80), agentId: profile.spec.id, revision: profile.revision, workspaceId: attachedWorkspace!, updatedAt: new Date().toISOString(),
           });
           timer = setTimeout(() => { controller.abort({ code: 'TURN_TIMEOUT', message: 'Turn deadline exceeded', status: 504 } satisfies TurnFailure); }, runtime.turnTimeoutMs);
+          const promptParts = hooks.promptParts;
           const events = await runHarnessTurn({
             ...runtime.options,
+            ...(promptParts && contentHasAgUiMedia(promptParts)
+              ? {admitPromptContent: ctx => admitAgUiContentParts(ctx.get('attachments' as never), promptParts, {signal: controller.signal})}
+              : {}),
             signal: controller.signal,
             cancellationCause: () => controller.signal.reason?.code === 'TURN_TIMEOUT' ? {kind: 'hook', reason: 'turn-deadline'} : {kind: 'user'},
           }, text);
@@ -1813,6 +1830,7 @@ export class SessionDO extends DurableObject<Env> {
       onInterruptRaised: (interrupt: PendingInterrupt) => {run.emit(run.encoder.onInterruptRaised(interrupt)); run.interrupt(interrupt);},
       onStateChange: (name: string, args: unknown[]) => run.emit(run.encoder.onCustomEvent(`weft.${name}`, args)),
       clientInput: run.client,
+      ...(run.parts ? {promptParts: run.parts} : {}),
     };
     try {
       while (this.nativeAdoption) await this.nativeAdoption.catch(() => undefined);
