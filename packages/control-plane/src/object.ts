@@ -94,6 +94,8 @@ export interface NativeSessionContext {
   pluginPlan: import('../../plugin-registry/src/types.ts').PluginPlan;
   /** Remote MCP servers, with their header values; only Sessions read them. */
   mcpServers: import('../../native-mcp/src/index.ts').McpServer[];
+  /** Built-in Git plugin summary (write-only tokens redacted). */
+  git: import('../../native-git/src/index.ts').RedactedGitConfig;
 }
 import {openPermissionWorld} from '../../native-environment/src/permissions.ts';
 import {managedSessionConfig} from '../../native-plugins/src/managed-sessions.ts';
@@ -125,6 +127,13 @@ import {webhookDelivery,webhookSessionRequest} from '../../native-plugins/src/we
 import {entryNamespace, entrySchemasSchema, isEntryNamespace, permissionSchema} from '../../package-install/src/contracts.ts';
 import {bundleLeaves} from '../../package-install/src/composition.ts';
 import {MCP_NAMESPACE} from '../../native-mcp/src/index.ts';
+import {
+  GIT_NAMESPACE,
+  redactGitConfig,
+  resolveGitEgressDecision,
+  type GitEgressDecision,
+  type GitEgressRequestInfo,
+} from '../../native-git/src/index.ts';
 import {EnvironmentPackages, environmentFacetName} from '../../package-install/src/environment.ts';
 import {workerHostServices, environmentHostServices} from '../../native-plugins/src/services.ts';
 import type {ConnectionGateway, GatewayEvent} from '../../connection-gateway/src/index.ts';
@@ -358,6 +367,7 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
         piAi: models.piAi,
       },
       mcpServers,
+      git: redactGitConfig(settings.value(GIT_NAMESPACE)),
       workspaceRuntime: settings.value(WORKSPACE_RUNTIME_NAMESPACE),
       permissions: { ...(typeof permission === 'string' ? { defaultPreset: permission } : {}) },
       loop: settings.value(LOOP_NAMESPACE),
@@ -403,6 +413,57 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
     await this.writeSettingsDocument(scope);
     await this.ctx.storage.sync();
     return Response.json({initialized: true});
+  }
+  /** Initialize a new environment from structured JSON plugin config sections and optional credentials. */
+  async nativeInitializeEnvironmentConfig(
+    scope: ControlScope,
+    config?: Record<string, Record<string, unknown>>,
+    credentials?: Record<string, string>,
+  ): Promise<Response> {
+    this.scope(scope);
+    const settings = this.settings(scope);
+    if (config !== undefined) {
+      try { settings.validateConfigMap(config); }
+      catch (error) { return Response.json({ error: `Invalid environment config: ${error instanceof Error ? error.message : String(error)}` }, { status: 400 }); }
+    }
+    if (credentials !== undefined) {
+      const entries = Object.entries(credentials);
+      if (entries.length > 64) return Response.json({ error: 'At most 64 initial credentials are allowed' }, { status: 400 });
+      for (const [ref, value] of entries) {
+        try {
+          credentialRef(ref);
+          if (!value.trim() || new TextEncoder().encode(value).byteLength > 16_384) {
+            throw new Error(`Credential "${ref}" must be non-empty and at most 16 KiB`);
+          }
+        } catch (error) {
+          return Response.json({ error: error instanceof Error ? error.message : `Invalid credential "${ref}"` }, { status: 400 });
+        }
+      }
+      for (const [ref, value] of entries) {
+        await settings.credentials.set(credentialRef(ref), value);
+      }
+    }
+    if (config !== undefined) {
+      await settings.replaceConfigMap(config);
+      await this.writeSettingsDocument(scope);
+    }
+    await this.ctx.storage.sync();
+    return Response.json({ initialized: true });
+  }
+  /** Resolve host-side Git HTTPS egress auth policy for a specific workspace & optional end-user. */
+  async nativeGitResolveEgress(scope: ControlScope, request: GitEgressRequestInfo): Promise<GitEgressDecision> {
+    this.scope(scope);
+    await this.syncSettingsDocument(scope);
+    const settings = this.settings(scope);
+    const gitConfig = settings.value(GIT_NAMESPACE);
+    return resolveGitEgressDecision(gitConfig, request, async ref => {
+      try {
+        const resolved = await settings.credentials.resolve(credentialRef(ref));
+        return resolved?.value;
+      } catch {
+        return undefined;
+      }
+    });
   }
   /** Persist a retryable, configuration-only cut beside the committed file snapshot. */
   private readonly copyCaptures=new Map<string,Promise<Response>>();
@@ -579,6 +640,7 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
       workspaceRuntime: settings.value(WORKSPACE_RUNTIME_NAMESPACE) as NativeSessionContext['workspaceRuntime'],
       pluginPlan: settings.pluginPlan(),
       mcpServers: settings.value(MCP_NAMESPACE).servers as NativeSessionContext['mcpServers'],
+      git: redactGitConfig(settings.value(GIT_NAMESPACE)),
     };
     return Response.json(context);
   }
@@ -2534,6 +2596,18 @@ export class TenantDO extends DurableObject<TenantEnvironment> {
         if(parsed.data.kind==='local')return Response.json({error:'本地配置由本地 DSH 管理'},{status:400});
         const scope = {tenantId, environmentId};
         const initialized = await this.env.ENVIRONMENTS.getByName(environmentAddress(scope)).nativeInitializeEnvironment(scope, parsed.data.configuration);
+        if (!initialized.ok) return initialized;
+      }
+      if (parsed.data.config !== undefined || parsed.data.credentials !== undefined) {
+        if (parsed.data.kind === 'local') return Response.json({ error: '本地配置由本地 DSH 管理' }, { status: 400 });
+        const scope = { tenantId, environmentId };
+        const initialized = await this.env.ENVIRONMENTS
+          .getByName(environmentAddress(scope))
+          .nativeInitializeEnvironmentConfig(
+            scope,
+            parsed.data.config as Record<string, Record<string, unknown>> | undefined,
+            parsed.data.credentials,
+          );
         if (!initialized.ok) return initialized;
       }
       const now = new Date().toISOString();

@@ -5,6 +5,7 @@ import {storedFilePath} from '../../../.generated/official-file-reference.ts';
 import {ATTACHMENT_ROOT, UPLOAD_CHUNK_BYTES} from '../../native-attachments/src/protocol.ts';
 import { posix } from 'node:path';
 import { Workspace, type WorkspaceObserver, type WorkspaceRegisteredBackend } from '@cloudflare/computer';
+import { createGitClient } from '@cloudflare/computer/git';
 import { FsError } from '@deepseek-ai/dsh-fs';
 import { applyHunks, type PatchHunk } from '@deepseek-ai/dsh-fs-patch';
 import { ROOT, MAX_FILE_BYTES, SPILL_ROOT as SWEEP_ROOT, workspacePath, type FileInfo, type FileRead, type WriteResult, type SearchResult, type WorkspaceOperation, type PatchHunkWire } from './protocol.ts';
@@ -18,7 +19,7 @@ export class WorkspaceStore {
   readonly attachments: ComputerAttachmentFiles;
   readonly imageVariants: ComputerImageVariants;
   readonly copies: WorkspaceCopy;
-  constructor(private readonly storage: DurableObjectStorage, execution?: {backends: WorkspaceRegisteredBackend[]; observer: WorkspaceObserver}) {
+  constructor(private readonly storage: DurableObjectStorage, execution?: {backends: WorkspaceRegisteredBackend[]; observer: WorkspaceObserver; gitFetch?: typeof fetch}) {
     storage.sql.exec('CREATE TABLE IF NOT EXISTS weft_workspace_schema (version INTEGER NOT NULL)');
     const versions = storage.sql.exec<{ version: number }>('SELECT version FROM weft_workspace_schema').toArray();
     if (versions.length > 1 || (versions[0] && versions[0].version !== 1)) throw new Error('Unsupported Weft workspace format');
@@ -28,7 +29,15 @@ export class WorkspaceStore {
       storage.sql.exec('INSERT OR IGNORE INTO weft_workspace_state VALUES (1, 0)');
       storage.sql.exec('CREATE TABLE IF NOT EXISTS weft_file_versions (path TEXT PRIMARY KEY, version INTEGER NOT NULL)');
     });
-    this.computer = new Workspace({ storage, output: false, ...(execution ? {backends: execution.backends, observer: execution.observer} : {}) });
+    this.computer = new Workspace({
+      storage,
+      output: false,
+      ...(execution ? {
+        backends: execution.backends,
+        observer: execution.observer,
+        ...(execution.gitFetch ? { git: createGitClient({ fetch: execution.gitFetch }) } : {}),
+      } : {}),
+    });
     this.computer.provider().mkdirSync(ROOT, { recursive: true });
     this.copies = new WorkspaceCopy(storage, this.computer.provider());
     // Shell scratch space; the execution policy allows writes there besides the workspace volume.

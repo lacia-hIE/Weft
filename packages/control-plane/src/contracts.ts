@@ -78,9 +78,20 @@ export const environmentScopeSchema = z
   .strict();
 export type EnvironmentScope = z.infer<typeof environmentScopeSchema>;
 export type ControlScope = EnvironmentScope;
+const envCredentialRefSchema = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/);
 export const environmentCreateSchema = z
-  .object({ id: id.optional(), name: z.string().trim().min(1).max(80), configuration: z.string().max(65_536).optional(), kind:z.enum(['cloud','local']).optional() })
-  .strict();
+  .object({
+    id: id.optional(),
+    name: z.string().trim().min(1).max(80),
+    configuration: z.string().max(65_536).optional(),
+    config: z.record(z.string().min(1).max(160), z.record(z.string(), z.json())).optional(),
+    credentials: z.record(envCredentialRefSchema, z.string().min(1).max(16_384)).optional(),
+    kind: z.enum(['cloud', 'local']).optional(),
+  })
+  .strict()
+  .refine(data => !(data.configuration !== undefined && data.config !== undefined), {
+    message: 'Specify either YAML "configuration" or structured JSON "config", not both',
+  });
 export interface EnvironmentRecord {
   id: string;
   name: string;

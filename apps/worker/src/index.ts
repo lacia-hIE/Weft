@@ -153,6 +153,14 @@ import type {ToolExecutionResult} from '@deepseek-ai/dsh-tools';
 import {readWebhookSeed,readWebhookBootstrap,type WorkerWebhookSeed} from '../../../packages/native-plugins/src/webhook-contracts.ts';
 import {environmentEgress, pluginFetch} from '../../../packages/native-plugins/src/network.ts';
 
+/** Host-side outbound HTTP(S) gateway for WorkspaceDO backends (Worker Shell & Git credential injection). */
+export class WorkspaceEgressGateway extends WorkerEntrypoint<Env, {workspaceDoId: string}> {
+  override async fetch(request: Request): Promise<Response> {
+    const stub = this.env.WORKSPACES.get(this.env.WORKSPACES.idFromString(this.ctx.props.workspaceDoId));
+    return stub.handleEgressRequest(request);
+  }
+}
+
 /** Immutable capability identity; the child never receives a namespace or secret. */
 export class PluginCapabilities extends WorkerEntrypoint<Env, {scope: SessionScope; pluginId: string; runId: string}> {
   override async fetch(request: Request): Promise<Response> {

@@ -44,6 +44,7 @@ import {WorkerPtcRuntime} from '../../../packages/native-ptc/src/index.ts';
 import {reconcileProfileOverrides, reconcileProfileEnablement} from '../../../packages/native-profile/src/loader.ts';
 import {mountWorkspaceChanges} from '../../../packages/workspace/src/changes.ts';
 import {WorkspaceRuntimeChoice} from '../../../packages/workspace/src/runtime-choice.ts';
+import {mountGitPromptContext} from '../../../packages/native-git/src/index.ts';
 import {PROCESS_PATH} from '../../../packages/workspace/src/process-protocol.ts';
 import {SPILL_ROOT, WorkspaceSpillStore} from '../../../packages/workspace/src/spill.ts';
 import {forwardNativeNotifications, mountNativeInteraction} from './native-interaction.ts';
@@ -202,6 +203,7 @@ export async function sessionRuntime(env: Env, storage: DurableObjectStorage, sc
             }}));
           }, syncProcesses: epoch => stub.syncProcesses(workspace, true, epoch)}, cwd);
           await choice.reconcile();
+          mountGitPromptContext(ctx, () => context.git, workspaceId);
         }
         if (presentation) await mountNativeAttachments(ctx, {storage, scope: workspace, sessionId: scope.sessionId, getTransport: () => env.WORKSPACES.getByName(workspaceAddress(workspace)), ...(env.IMAGES ? {images: env.IMAGES} : {})});
         if (presentation) await mountSessionExport(ctx);

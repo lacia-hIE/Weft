@@ -16,6 +16,7 @@ import type {
 import type { AgUiEvent, EventProtocol, JsonPatchOp } from '../../runtime-protocol/src/ag-ui.ts';
 import type { PendingInterrupt } from '../../runtime-protocol/src/interrupts.ts';
 import type { AgentRevision, AgentSpec, ClientPlugin, ClientPluginInput, EnvironmentRecord } from '../../control-plane/src/contracts.ts';
+import type { GitAccount, GitIdentity, GitPluginConfig, RedactedGitAccount, RedactedGitConfig } from '../../native-git/src/config.ts';
 
 export interface PluginCatalogEntry {
   id: string;
@@ -55,6 +56,13 @@ export interface ModelSelectionInput {
   reasoningEffort?: string;
 }
 
+export interface BuiltinConfigSchemaEntry {
+  namespace: string;
+  title: string;
+  description: string;
+  schema: Record<string, unknown>;
+}
+
 export interface EnvironmentConfigView {
   revision: number;
   models: {
@@ -64,6 +72,7 @@ export interface EnvironmentConfigView {
     piAi: Record<string, unknown>;
   };
   mcpServers: RedactedMcpServer[];
+  git: RedactedGitConfig;
   workspaceRuntime: { shell: 'auto' | 'worker' | 'container'; containerInstance: 'basic' | 'standard-1' | 'standard-2' };
   permissions: { defaultPreset?: string };
   loop: { maxParallelToolCalls: number };
@@ -96,6 +105,11 @@ export type {
   ClientPlugin,
   ClientPluginInput,
   EnvironmentRecord,
+  GitAccount,
+  GitIdentity,
+  GitPluginConfig,
+  RedactedGitAccount,
+  RedactedGitConfig,
 };
 
 export interface WeftClientOptions {
@@ -526,7 +540,13 @@ export class Weft {
       (await this.requestJson<{ environments: EnvironmentRecord[] }>('GET', '/api/v1/environments')).environments,
     get: async (environmentId: string): Promise<EnvironmentRecord> =>
       (await this.requestJson<{ environment: EnvironmentRecord }>('GET', `/api/v1/environments/${encodeURIComponent(environmentId)}`)).environment,
-    create: async (input: { id?: string; name: string; configuration?: string }): Promise<EnvironmentRecord> =>
+    create: async (input: {
+      id?: string;
+      name: string;
+      configuration?: string;
+      config?: Record<string, Record<string, unknown>>;
+      credentials?: Record<string, string>;
+    }): Promise<EnvironmentRecord> =>
       (await this.requestJson<{ environment: EnvironmentRecord }>('POST', '/api/v1/environments', input)).environment,
     rename: async (environmentId: string, name: string): Promise<EnvironmentRecord> =>
       (await this.requestJson<{ environment: EnvironmentRecord }>('PATCH', `/api/v1/environments/${encodeURIComponent(environmentId)}`, { name })).environment,
@@ -591,7 +611,12 @@ export class Weft {
   };
 
   readonly plugins = {
-    list: (): Promise<{ upstream: string; plugins: PluginCatalogEntry[]; clientPlugins: ClientPlugin[] }> =>
+    list: (): Promise<{
+      upstream: string;
+      plugins: PluginCatalogEntry[];
+      clientPlugins: ClientPlugin[];
+      builtinConfigPlugins: BuiltinConfigSchemaEntry[];
+    }> =>
       this.requestJson('GET', '/api/v1/plugins'),
     publishClient: async (input: ClientPluginInput): Promise<ClientPlugin> =>
       (await this.requestJson<{ clientPlugin: ClientPlugin }>('POST', '/api/v1/plugins/client', input)).clientPlugin,
@@ -648,6 +673,18 @@ export class Weft {
         (await this.requestJson<{ servers: RedactedMcpServer[] }>('GET', '/api/v1/config/mcp-servers')).servers,
       set: async (servers: McpServerInput[]): Promise<RedactedMcpServer[]> =>
         (await this.requestJson<{ servers: RedactedMcpServer[] }>('PUT', '/api/v1/config/mcp-servers', { servers })).servers,
+    },
+    git: {
+      get: (): Promise<{ git: RedactedGitConfig; revision: number; schema: Record<string, unknown> }> =>
+        this.requestJson('GET', '/api/v1/config/git'),
+      set: (input: Partial<GitPluginConfig>): Promise<{ git: RedactedGitConfig; revision: number }> =>
+        this.requestJson('PUT', '/api/v1/config/git', input),
+    },
+    schemas: {
+      list: async (): Promise<BuiltinConfigSchemaEntry[]> =>
+        (await this.requestJson<{ schemas: BuiltinConfigSchemaEntry[] }>('GET', '/api/v1/config/schemas')).schemas,
+      get: (ns: string): Promise<BuiltinConfigSchemaEntry> =>
+        this.requestJson('GET', `/api/v1/config/schemas/${encodeURIComponent(ns)}`),
     },
     runtime: {
       get: (): Promise<{

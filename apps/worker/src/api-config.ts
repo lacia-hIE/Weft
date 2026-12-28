@@ -11,6 +11,7 @@ import {
   WORKSPACE_RUNTIME_NAMESPACE,
 } from '../../../packages/control-plane/src/native-settings.ts';
 import { MCP_NAMESPACE } from '../../../packages/native-mcp/src/index.ts';
+import { GIT_NAMESPACE, GIT_PLUGIN_JSON_SCHEMA, validateGitConfig } from '../../../packages/native-git/src/index.ts';
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol';
 import {
   hasScope,
@@ -101,6 +102,67 @@ const setCredentialBodySchema = z.object({
   value: z.string().min(1).max(16_384),
 }).strict();
 
+const BUILTIN_CONFIG_SCHEMAS: Record<string, {
+  namespace: string;
+  title: string;
+  description: string;
+  schema: Record<string, unknown>;
+}> = {
+  [GIT_NAMESPACE]: {
+    namespace: GIT_NAMESPACE,
+    title: 'Git Permissions',
+    description: 'Scoped HTTPS Git authorization rules with host-side write-only credentials.',
+    schema: GIT_PLUGIN_JSON_SCHEMA as unknown as Record<string, unknown>,
+  },
+  [WORKSPACE_RUNTIME_NAMESPACE]: {
+    namespace: WORKSPACE_RUNTIME_NAMESPACE,
+    title: 'Workspace Runtime',
+    description: 'Choose whether shell commands run in Worker shell, Linux container, or auto.',
+    schema: {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      $id: 'https://weft.local/schemas/workspace-runtime.json',
+      title: 'Workspace Runtime',
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        shell: { type: 'string', enum: ['auto', 'worker', 'container'], default: 'auto' },
+        containerInstance: { type: 'string', enum: ['basic', 'standard-1', 'standard-2'], default: 'basic' },
+      },
+    },
+  },
+  [MCP_NAMESPACE]: {
+    namespace: MCP_NAMESPACE,
+    title: 'Remote MCP Servers',
+    description: 'Remote Streamable HTTP MCP servers with write-only secret headers.',
+    schema: {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      $id: 'https://weft.local/schemas/mcp-servers.json',
+      title: 'Remote MCP Servers',
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        servers: {
+          type: 'array',
+          maxItems: 32,
+          default: [],
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['name', 'url'],
+            properties: {
+              name: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,32}$' },
+              url: { type: 'string', format: 'uri', maxLength: 2048 },
+              headers: { type: 'object', additionalProperties: { type: 'string', writeOnly: true } },
+              toolCallTimeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, default: 60000 },
+              enabled: { type: 'boolean', default: true },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
 async function handlePluginsEndpoints(
   request: Request,
   env: Env,
@@ -122,6 +184,7 @@ async function handlePluginsEndpoints(
       upstream: upstream.commit,
       plugins: pluginCatalog,
       clientPlugins: state.clientPlugins,
+      builtinConfigPlugins: Object.values(BUILTIN_CONFIG_SCHEMAS),
     });
   }
 
@@ -301,6 +364,52 @@ export async function handleConfigApiRequest(
       }
     }
     return apiError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed', { allow: 'GET, PATCH' });
+  }
+
+  if (pathname === '/api/v1/config/schemas') {
+    if (request.method !== 'GET') {
+      return apiError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed', { allow: 'GET' });
+    }
+    requireScope(auth, 'config:read');
+    return apiJson({ schemas: Object.values(BUILTIN_CONFIG_SCHEMAS) });
+  }
+
+  const schemaMatch = /^\/api\/v1\/config\/schemas\/([^/]+)$/.exec(pathname);
+  if (schemaMatch) {
+    if (request.method !== 'GET') {
+      return apiError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed', { allow: 'GET' });
+    }
+    requireScope(auth, 'config:read');
+    const ns = decodeURIComponent(schemaMatch[1]!);
+    const entry = BUILTIN_CONFIG_SCHEMAS[ns];
+    if (!entry) {
+      return apiError(404, 'SCHEMA_NOT_FOUND', `JSON Schema for namespace "${ns}" not found`);
+    }
+    return apiJson(entry);
+  }
+
+  if (pathname === '/api/v1/config/git') {
+    if (request.method === 'GET') {
+      requireScope(auth, 'config:read');
+      const data = (await (await environment.runtimeConfigDescribe(envScope)).json()) as { git: unknown; revision: number };
+      return apiJson({ git: data.git, revision: data.revision, schema: GIT_PLUGIN_JSON_SCHEMA });
+    }
+    if (request.method === 'PUT') {
+      requireScope(auth, 'config:write');
+      const raw = await readJson(request, 65_536);
+      try {
+        const validated = validateGitConfig(raw);
+        await environment.nativeSettingsRequest(envScope, 'settings/replace', {
+          ns: GIT_NAMESPACE,
+          section: validated as unknown as Record<string, unknown>,
+        });
+        const data = (await (await environment.runtimeConfigDescribe(envScope)).json()) as { git: unknown; revision: number };
+        return apiJson({ git: data.git, revision: data.revision });
+      } catch (error) {
+        return mapRemoteError(error);
+      }
+    }
+    return apiError(405, 'METHOD_NOT_ALLOWED', 'Method not allowed', { allow: 'GET, PUT' });
   }
 
   if (pathname === '/api/v1/config/mcp-servers') {

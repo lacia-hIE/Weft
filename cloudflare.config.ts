@@ -56,6 +56,7 @@ export default defineConfig({
     exports: {
       DynamicWorkerTail: exports.worker(),
       PluginCapabilities: exports.worker(),
+      WorkspaceEgressGateway: exports.worker(),
       PluginBuilderDO: exports.durableObject({storage: 'sqlite', container: pluginBuilder}),
       SessionDO: exports.durableObject({ storage: 'sqlite' }),
       WorkspaceDO: exports.durableObject({ storage: 'sqlite' }),

@@ -263,6 +263,9 @@ async function handleCreateSandbox(
     if (expiresAtMs !== undefined) {
       await workspace.setSandboxExpiry(scope, expiresAtMs);
     }
+    if (auth.endUserId) {
+      await workspace.setSandboxEndUser(scope, auth.endUserId);
+    }
     if (data.fromSandboxId) {
       await cloneLiveSandbox(env, auth, data.fromSandboxId, sandboxId);
     } else if (data.snapshotId) {

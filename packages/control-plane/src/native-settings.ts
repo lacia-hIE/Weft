@@ -27,6 +27,8 @@ import {environmentPlugins} from '../../native-composition/src/extensions.ts';
 import {EnvironmentSettings} from '../../native-environment/src/settings.ts';
 import {SettingsConflictError} from '@deepseek-ai/dsh-settings';
 import {MCP_NAMESPACE, McpServersConfig, validateMcpServers, type McpServer} from '../../native-mcp/src/index.ts';
+import {GIT_NAMESPACE, validateGitConfig} from '../../native-git/src/index.ts';
+import {GitPluginConfigSchema} from '../../native-git/src/schema.ts';
 import type {Enablement} from '../../plugin-registry/src/types.ts';
 
 export const PROFILE_PLUGINS_NAMESPACE = 'weft-plugin-enablement';
@@ -162,6 +164,7 @@ export class NativeSettings {
       {id: MARKET_NAMESPACE, schema: PluginMarket.Config, base: () => ({}), autoGenerate: false, validate: () => {}, hidden: true},
       {id: WORKSPACE_RUNTIME_NAMESPACE, schema: WorkspaceRuntimeConfig, base: () => ({}), autoGenerate: false, validate: () => {}},
       {id: MCP_NAMESPACE, schema: McpServersConfig, base: () => ({}), autoGenerate: true, validate: value => {validateMcpServers((plainConfig(McpServersConfig(value as never)) as {servers: McpServer[]}).servers);}},
+      {id: GIT_NAMESPACE, schema: GitPluginConfigSchema, base: () => ({}), autoGenerate: true, validate: value => {validateGitConfig(plainConfig(GitPluginConfigSchema(value as never)));}},
       {id: PROFILE_PLUGINS_NAMESPACE, schema: ProfilePluginsConfig, base: () => ({}), autoGenerate: false, validate: () => {}, hidden: true},
       {id: 'ui-settings', schema: DeveloperToolsConfig, base: () => ({}), autoGenerate: false, validate: () => {}},
       {id: 'ui-settings-general', schema: WelcomeConfig, base: () => ({}), autoGenerate: false, validate: () => {}},
@@ -268,6 +271,52 @@ export class NativeSettings {
       next.set(ns.id, user);
     }
     return next;
+  }
+  /**
+   * Validate a structured JSON namespace map `{ [namespaceId]: section }`
+   * against every referenced plugin schema before persisting anything.
+   */
+  validateConfigMap(sections: Record<string, Record<string, unknown>>): Map<string, Section> {
+    if (!object(sections)) throw new Error('Environment config must be a JSON object mapping namespace IDs to sections');
+    const entries = Object.entries(sections);
+    if (entries.length > 256) throw new Error('Environment config contains too many namespace sections');
+    const next = new Map<string, Section>();
+    for (const [id, rawSection] of entries) {
+      const ns = this.all().find(item => item.id === id);
+      if (!ns) throw new Error(`"${id}" is not a configurable plugin entry`);
+      if (!object(rawSection)) throw new Error(`The config of "${id}" must be an object`);
+      const user = structuredClone(rawSection);
+      const current = this.row(ns.id).user;
+      for (const secret of this.secrets(ns, current)) {
+        if (!secret.set) continue;
+        const kept = secret.path.reduce<unknown>((value, key) => object(value) ? value[key] : undefined, current);
+        let target: Section = user;
+        for (const key of secret.path.slice(0, -1)) target = object(target[key]) ? target[key] as Section : (target[key] = {}) as Section;
+        const last = secret.path.at(-1)!;
+        if (!Object.hasOwn(target, last)) target[last] = kept;
+      }
+      try { this.check(ns, user); }
+      catch (error) { throw new Error(`"${ns.id}": ${error instanceof Error ? error.message : String(error)}`); }
+      next.set(ns.id, user);
+    }
+    return next;
+  }
+  async replaceConfigMap(sections: Record<string, Record<string, unknown>>, committed?: () => void): Promise<void> {
+    const changes = await this.documents.transaction(tx => {
+      const next = this.validateConfigMap(sections);
+      const changes: {id: string; revision: number}[] = [];
+      for (const [id, user] of next.entries()) {
+        const ns = this.namespace(id);
+        const current = tx.get(ns.id);
+        if (JSON.stringify(user) === JSON.stringify(current.user)) continue;
+        this.check(ns, user);
+        const {revision} = tx.update(ns.id, () => ({revision: current.revision + 1, user}));
+        changes.push({id: ns.id, revision});
+      }
+      committed?.();
+      return changes;
+    }).finally(() => {this.cachedRevision = -1; this.values.clear();});
+    for (const {id, revision} of changes) this.host.changed('settings/document-updated', [id, revision]);
   }
   async replaceDocument(text: string, committed?: () => void): Promise<void> {
     const changes = await this.documents.transaction(tx => {

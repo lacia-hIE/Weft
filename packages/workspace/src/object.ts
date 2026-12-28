@@ -27,6 +27,7 @@ import type {ImageVariantRecord} from '../../native-attachments/src/image-varian
 import {storedFilePath} from '../../../.generated/official-file-reference.ts';
 import {LifecycleGate,guardLifecycle} from '../../environment-storage/src/lifecycle.ts';
 import {DATA_LAYOUT_VERSION} from '../../tenant/src/layout.ts';
+import {executeGitGatewayFetch} from '../../native-git/src/index.ts';
 
 interface Env { WORKSPACES: DurableObjectNamespace<WorkspaceDO>; SESSIONS: DurableObjectNamespace<SessionDO>; ENVIRONMENTS?:DurableObjectNamespace<import('../../control-plane/src/object.ts').EnvironmentDO>; LOADER?: WorkerLoader; AI?: Ai }
 
@@ -71,17 +72,31 @@ export class WorkspaceDO extends DurableObject<Env> {
     const owner = workspaceScopeSchema.safeParse(ctx.storage.kv.get('weft:observation-owner'));
     if (owner.success && ctx.id.equals(env.WORKSPACES.idFromName(workspaceAddress(owner.data)))) this.observationOwner = owner.data;
     this.admission = new ContainerAdmission(ctx.storage.sql);
+    const exported = ctx.exports as unknown as Record<string, Partial<DurableObjectNamespace> | ((options: {props: {workspaceDoId: string}}) => Fetcher) | undefined> | undefined;
+    const egressGatewayFactory = typeof exported?.WorkspaceEgressGateway === 'function'
+      ? exported.WorkspaceEgressGateway as (options: {props: {workspaceDoId: string}}) => Fetcher
+      : undefined;
     // Shell commands run in just-bash inside a Dynamic Worker whose filesystem calls come back
-    // here through `WorkspaceServiceProxy`; public egress serves its curl command.
+    // here through `WorkspaceServiceProxy`; outbound HTTP(S) routes through the host Git egress gateway.
     const shell = env.LOADER ? new WorkerShellBackend({
-      loader: observedLoader(env.LOADER, ctx, () => observationScope(this.observationOwner ?? {}, 'workspace-shell', {resourceId: ctx.id.toString()}))!, ctx, workspace: {binding: 'WORKSPACES', id: ctx.id.toString()},
-      commands: [curlCommands], egress: {mode: 'direct'},
+      loader: observedLoader(env.LOADER, ctx, () => observationScope(this.observationOwner ?? {}, 'workspace-shell', {resourceId: ctx.id.toString()}))!,
+      ctx,
+      workspace: {binding: 'WORKSPACES', id: ctx.id.toString()},
+      commands: [curlCommands],
+      egress: egressGatewayFactory
+        ? {
+            mode: 'http-gateway' as const,
+            revision: 'weft-git-egress-v1',
+            get gateway() {
+              return egressGatewayFactory({props: {workspaceDoId: ctx.id.toString()}});
+            },
+          }
+        : {mode: 'direct' as const},
     }) : undefined;
     // Only a deployment that declares the container hosts exports them as namespaces; the size this
     // workspace last asked for picks the host each time the container starts.
-    const exported = ctx.exports as unknown as Record<string, Partial<DurableObjectNamespace> | undefined> | undefined;
     const host = (instance: ContainerInstance) => {
-      const hosts = exported?.[CONTAINER_HOSTS[instance]];
+      const hosts = exported?.[CONTAINER_HOSTS[instance]] as Partial<DurableObjectNamespace> | undefined;
       return typeof hosts?.getByName === 'function' ? hosts as DurableObjectNamespace : undefined;
     };
     this.containerHost = () => host(this.containerInstance())?.getByName(ctx.id.toString()) as unknown as ContainerHostActivity | undefined;
@@ -90,7 +105,9 @@ export class WorkspaceDO extends DurableObject<Env> {
       container: () => ({getWorkspaceContainer: () => remoteContainerHost(host(this.containerInstance())!.getByName(ctx.id.toString()) as unknown as Parameters<typeof remoteContainerHost>[0], () => this.admission.stopping ? this.admission.epoch : undefined)}),
       // Private attachments stay inaccessible; dependencies and caches stay local and can be rebuilt.
       // Source, .git, and deliverables retain their existing persistence.
-      egress: {mode: 'direct'}, containerEnv: {MOUNT_IGNORE: CONTAINER_MOUNT_IGNORE},
+      // Route outbound HTTP(S) through the host Git gateway so credentials never enter the container.
+      egress: {mode: 'http-gateway', gateway: {fetch: (req: Request) => this.handleEgressRequest(req)} as unknown as Fetcher},
+      containerEnv: {MOUNT_IGNORE: CONTAINER_MOUNT_IGNORE},
       // computerd reaches the workspace through an outbound intercept. A container with Internet access
       // resolves names publicly, where the default host name does not exist, so the intercept is an address.
       egressHost: CONTAINER_EGRESS_ADDRESS,
@@ -105,7 +122,8 @@ export class WorkspaceDO extends DurableObject<Env> {
       this.files.externalChanges(changes);
       for (const change of changes) this.invalidate(change.path);
     }, () => [...this.sandboxes.values()]);
-    this.files = new WorkspaceStore(ctx.storage, shell ? {backends, observer} : undefined);
+    const gitFetch: typeof fetch = (input, init) => this.handleEgressRequest(input instanceof Request ? input : new Request(input, init));
+    this.files = new WorkspaceStore(ctx.storage, shell ? {backends, observer, gitFetch} : undefined);
     this.files.attachments.discardInterruptedUploads();
     this.javascriptTasks = new WorkspaceJavaScript(ctx.storage, observedLoader(env.LOADER, ctx, () => observationScope(this.observationOwner ?? {}, 'workspace-javascript', {resourceId: ctx.id.toString()})), observer, () => ctx.storage.setAlarm(Date.now() + 30000));
     this.documents = new WorkerDocuments(env.AI, new SQLiteDocumentCache(ctx.storage.sql));
@@ -200,6 +218,36 @@ export class WorkspaceDO extends DurableObject<Env> {
     }
     await this.recomputeAlarm();
     await this.ctx.storage.sync();
+  }
+  async setSandboxEndUser(input: WorkspaceScope, endUserId: string): Promise<void> {
+    const scope = workspaceScopeSchema.parse(input);
+    if (!this.ctx.id.equals(this.env.WORKSPACES.idFromName(workspaceAddress(scope)))) {
+      throw new Error('Workspace scope mismatch');
+    }
+    if (!/^[a-zA-Z0-9_.:-]{1,128}$/.test(endUserId)) throw new Error('Invalid sandbox endUserId');
+    this.ctx.storage.kv.put('weft:sandbox-end-user', endUserId);
+    await this.ctx.storage.sync();
+  }
+  /** Host-side outbound HTTP(S) gateway for Worker Shell, Container, and Computer Git client. */
+  async handleEgressRequest(request: Request): Promise<Response> {
+    return executeGitGatewayFetch(request, async (targetUrl, method) => {
+      const owner = this.observationOwner ?? (() => {
+        const stored = workspaceScopeSchema.safeParse(this.ctx.storage.kv.get('weft:observation-owner'));
+        return stored.success ? stored.data : undefined;
+      })();
+      if (!owner || !this.env.ENVIRONMENTS) return { action: 'passthrough' };
+      const envScope = { tenantId: owner.tenantId, environmentId: owner.environmentId ?? 'default' };
+      const endUserId = this.ctx.storage.kv.get<string>('weft:sandbox-end-user');
+      const environment = this.env.ENVIRONMENTS.getByName(
+        JSON.stringify([DATA_LAYOUT_VERSION, 'environment', envScope.tenantId, envScope.environmentId]),
+      );
+      return environment.nativeGitResolveEgress(envScope, {
+        workspaceId: owner.workspaceId,
+        ...(endUserId ? { endUserId } : {}),
+        url: targetUrl,
+        method,
+      });
+    });
   }
   private sandboxExpiresAt(): number | undefined {
     const value = this.ctx.storage.kv.get<number>('weft:sandbox-expires-at');
