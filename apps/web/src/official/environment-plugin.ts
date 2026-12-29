@@ -1,6 +1,7 @@
 import React from 'react';
 import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path';
 import * as WorkspaceRuntimeSettings from './workspace-runtime-settings.ts';
+import * as DcrBridgeSettings from './dcr-bridge-settings.ts';
 import * as McpSettings from './mcp-settings.ts';
 import * as GitSettings from './git-settings.ts';
 import * as InstalledBundles from './installed-bundles.ts';
@@ -106,6 +107,7 @@ function mount(ctx: ClientContext): void {
     ctx.effect(() => () => { closed = true; }, 'weft.environment-lifetime');
     // The workspace runtime page waits for the Settings forms service on its own.
     ctx.plugin(WorkspaceRuntimeSettings);
+    ctx.plugin(DcrBridgeSettings);
     ctx.plugin(McpSettings);
     ctx.plugin(GitSettings);
     ctx.plugin(InstalledBundles);
