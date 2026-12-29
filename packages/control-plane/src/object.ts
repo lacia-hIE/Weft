@@ -14,7 +14,10 @@ import type {
   RuntimeRunRecord,
   RuntimeSessionRecord,
   SessionVisibility,
+  DcrBridgePublicConfig,
+  DcrBridgeStoredConfig,
 } from '../../runtime-protocol/src/index.ts';
+import { redactDcrBridgeConfig } from '../../runtime-protocol/src/index.ts';
 import {LocalHostRelay,LOCAL_PROTOCOL,newKey,hashKey} from '../../local-host/src/relay.ts';
 import {
   environmentCreateSchema,
@@ -2217,6 +2220,53 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
       .exec<{ document: string }>('SELECT document FROM weft_runtime_runs WHERE id=?', runId)
       .toArray()[0];
     return row ? (JSON.parse(row.document) as RuntimeRunRecord) : undefined;
+  }
+
+  private ensureDcrBridgeTable(): void {
+    this.ctx.storage.sql.exec(
+      'CREATE TABLE IF NOT EXISTS weft_dcr_bridge_config (id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL) STRICT',
+    );
+  }
+
+  /** Internal server-only read including write-only Bridge secrets. Never expose directly to API callers. */
+  async dcrBridgeConfigInternal(tenantId: ControlScope): Promise<DcrBridgeStoredConfig | null> {
+    this.scope(tenantId);
+    this.ensureDcrBridgeTable();
+    const row = this.ctx.storage.sql
+      .exec<{ document: string }>('SELECT document FROM weft_dcr_bridge_config WHERE id=1')
+      .toArray()[0];
+    return row ? (JSON.parse(row.document) as DcrBridgeStoredConfig) : null;
+  }
+
+  /** Redacted public view for /api/v1/integrations/dcr-bridge. Secrets are never returned. */
+  async dcrBridgeConfigGet(tenantId: ControlScope): Promise<DcrBridgePublicConfig | null> {
+    const stored = await this.dcrBridgeConfigInternal(tenantId);
+    return stored ? redactDcrBridgeConfig(stored) : null;
+  }
+
+  async dcrBridgeConfigPut(
+    tenantId: ControlScope,
+    config: DcrBridgeStoredConfig,
+  ): Promise<DcrBridgePublicConfig> {
+    this.scope(tenantId);
+    this.ensureDcrBridgeTable();
+    this.ctx.storage.sql.exec(
+      'INSERT INTO weft_dcr_bridge_config(id, document) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET document=excluded.document',
+      JSON.stringify(config),
+    );
+    await this.ctx.storage.sync();
+    return redactDcrBridgeConfig(config);
+  }
+
+  async dcrBridgeConfigDelete(tenantId: ControlScope): Promise<boolean> {
+    this.scope(tenantId);
+    this.ensureDcrBridgeTable();
+    const existed = this.ctx.storage.sql
+      .exec<{ id: number }>('SELECT id FROM weft_dcr_bridge_config WHERE id=1')
+      .toArray().length > 0;
+    this.ctx.storage.sql.exec('DELETE FROM weft_dcr_bridge_config WHERE id=1');
+    await this.ctx.storage.sync();
+    return existed;
   }
   async runtimeRunList(tenantId: ControlScope, sessionId?: string, endUserId?: string): Promise<RuntimeRunRecord[]> {
     this.scope(tenantId);

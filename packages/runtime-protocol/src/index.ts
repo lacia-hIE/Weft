@@ -57,3 +57,19 @@ export {
   DurableCallbackOutbox,
   type CallbackOutboxRow,
 } from './outbox.ts';
+
+export {
+  DcrBridgeOutbox,
+  decryptDcrBridgePayload,
+  deliverDcrBridgeEvent,
+  encryptDcrBridgePayload,
+  isDcrBridgeEncryptedEnvelope,
+  redactDcrBridgeConfig,
+  signDcrBridgeRequest,
+  verifyDcrBridgeSignature,
+  type DcrBridgeEncryptedEnvelope,
+  type DcrBridgeKeySlot,
+  type DcrBridgePublicConfig,
+  type DcrBridgeRunCallback,
+  type DcrBridgeStoredConfig,
+} from './dcr-bridge.ts';

@@ -25,6 +25,7 @@ import { handleEnvironmentsApiRequest } from './api-environments.ts';
 import { handleSandboxesApiRequest } from './api-sandboxes.ts';
 import { handleRunsApiRequest } from './api-runs.ts';
 import { handleConfigApiRequest } from './api-config.ts';
+import { dcrBridgeIngressPath, handleDcrBridgeConfigRequest, handleDcrBridgeIngress } from './api-dcr-bridge.ts';
 import {agUiCors, agUiPath, agUiSocketAuthorization, handleAgUiHttp, handleAgUiSocket} from './api-ag-ui.ts';
 
 const API_HEADERS = {
@@ -233,6 +234,10 @@ export async function handlePublicApiRequest(
 async function dispatchPublicApiRequest(request: Request, env: Env, ctx: ExecutionContext, agUi: RegExpExecArray | null, socket: boolean): Promise<Response> {
   try {
     const pathname = new URL(request.url).pathname;
+    const dcrBridgeMatch = dcrBridgeIngressPath.exec(pathname);
+    if (dcrBridgeMatch) {
+      return await handleDcrBridgeIngress(request, env, ctx, dcrBridgeMatch[1]!, dcrBridgeMatch[2]!);
+    }
     const auth = await authenticateApiRequest(
       request,
       {
@@ -292,6 +297,9 @@ async function dispatchPublicApiRequest(request: Request, env: Env, ctx: Executi
 
     const configResponse = await handleConfigApiRequest(request, env, auth);
     if (configResponse) return configResponse;
+
+    const dcrBridgeConfigResponse = await handleDcrBridgeConfigRequest(request, env, auth);
+    if (dcrBridgeConfigResponse) return dcrBridgeConfigResponse;
 
     return apiError(404, 'NOT_FOUND', 'Runtime API route not found');
   } catch (error) {
