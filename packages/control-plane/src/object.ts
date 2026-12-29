@@ -10,14 +10,17 @@ import {
   type SandboxRecord,
   type SandboxSnapshotRecord,
 } from '../../sandbox/src/index.ts';
-import type {
-  RuntimeRunRecord,
-  RuntimeSessionRecord,
-  SessionVisibility,
-  DcrBridgePublicConfig,
-  DcrBridgeStoredConfig,
+import {
+  DCR_BRIDGE_NAMESPACE,
+  pluginSectionFromStoredConfig,
+  redactDcrBridgeConfig,
+  storedConfigFromPluginSection,
+  type DcrBridgePublicConfig,
+  type DcrBridgeStoredConfig,
+  type RuntimeRunRecord,
+  type RuntimeSessionRecord,
+  type SessionVisibility,
 } from '../../runtime-protocol/src/index.ts';
-import { redactDcrBridgeConfig } from '../../runtime-protocol/src/index.ts';
 import {LocalHostRelay,LOCAL_PROTOCOL,newKey,hashKey} from '../../local-host/src/relay.ts';
 import {
   environmentCreateSchema,
@@ -371,6 +374,10 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
       },
       mcpServers,
       git: redactGitConfig(settings.value(GIT_NAMESPACE)),
+      dcrBridge: (() => {
+        const parsed = storedConfigFromPluginSection(settings.value(DCR_BRIDGE_NAMESPACE));
+        return parsed ? redactDcrBridgeConfig(parsed) : null;
+      })(),
       workspaceRuntime: settings.value(WORKSPACE_RUNTIME_NAMESPACE),
       permissions: { ...(typeof permission === 'string' ? { defaultPreset: permission } : {}) },
       loop: settings.value(LOOP_NAMESPACE),
@@ -2228,14 +2235,24 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
     );
   }
 
-  /** Internal server-only read including write-only Bridge secrets. Never expose directly to API callers. */
+  /** Internal server-only read including write-only Bridge secrets. Unifies NativeSettings UI and API storage. */
   async dcrBridgeConfigInternal(tenantId: ControlScope): Promise<DcrBridgeStoredConfig | null> {
     this.scope(tenantId);
     this.ensureDcrBridgeTable();
+    const settings = this.settings(tenantId);
+    const fromSettings = storedConfigFromPluginSection(settings.value(DCR_BRIDGE_NAMESPACE));
+    if (fromSettings) return fromSettings;
+
+    // Seamless migration for environments configured before native-settings registration.
     const row = this.ctx.storage.sql
       .exec<{ document: string }>('SELECT document FROM weft_dcr_bridge_config WHERE id=1')
       .toArray()[0];
-    return row ? (JSON.parse(row.document) as DcrBridgeStoredConfig) : null;
+    if (!row) return null;
+    const legacy = JSON.parse(row.document) as DcrBridgeStoredConfig;
+    await settings.replaceConfigMap({
+      [DCR_BRIDGE_NAMESPACE]: pluginSectionFromStoredConfig(legacy) as unknown as Record<string, unknown>,
+    }).catch(() => {});
+    return legacy;
   }
 
   /** Redacted public view for /api/v1/integrations/dcr-bridge. Secrets are never returned. */
@@ -2250,6 +2267,9 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
   ): Promise<DcrBridgePublicConfig> {
     this.scope(tenantId);
     this.ensureDcrBridgeTable();
+    await this.settings(tenantId).replaceConfigMap({
+      [DCR_BRIDGE_NAMESPACE]: pluginSectionFromStoredConfig(config) as unknown as Record<string, unknown>,
+    });
     this.ctx.storage.sql.exec(
       'INSERT INTO weft_dcr_bridge_config(id, document) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET document=excluded.document',
       JSON.stringify(config),
@@ -2261,9 +2281,24 @@ abstract class HarnessStateDO extends DurableObject<HarnessEnvironment> {
   async dcrBridgeConfigDelete(tenantId: ControlScope): Promise<boolean> {
     this.scope(tenantId);
     this.ensureDcrBridgeTable();
-    const existed = this.ctx.storage.sql
-      .exec<{ id: number }>('SELECT id FROM weft_dcr_bridge_config WHERE id=1')
-      .toArray().length > 0;
+    const existed = (await this.dcrBridgeConfigInternal(tenantId)) !== null;
+    await this.settings(tenantId).replaceConfigMap({
+      [DCR_BRIDGE_NAMESPACE]: {
+        enabled: false,
+        bridgeId: '',
+        dcrOrigin: '',
+        webhookPath: '',
+        currentKid: '',
+        currentSecret: '',
+        previousKid: '',
+        previousSecret: '',
+        encryptPayload: true,
+        defaultAgentId: '',
+        defaultSandboxId: '',
+        progressIntervalMs: 2500,
+        maxSkewSec: 300,
+      },
+    }).catch(() => {});
     this.ctx.storage.sql.exec('DELETE FROM weft_dcr_bridge_config WHERE id=1');
     await this.ctx.storage.sync();
     return existed;

@@ -292,6 +292,49 @@ test('Weft DCR Bridge: opt-in per-environment config, encrypted 202 ingress, sig
       payload: { bridgeId, eventType: 'bridge.ping', data: {} },
     });
     assert.equal(afterDel.status, 404);
+
+    // 7. Native plugin settings UI integration: schema exposed in /api/v1/config/schemas and editable via namespace API
+    const schemasRes = await runtime.dispatchFetch('http://anonymous.local/api/v1/config/schemas', {
+      method: 'GET',
+      headers: { authorization: `Bearer ${apiKey}` },
+    });
+    assert.equal(schemasRes.status, 200);
+    const schemasBody = (await schemasRes.json()) as { schemas: Array<{ namespace: string }> };
+    assert.ok(schemasBody.schemas.some(s => s.namespace === 'dcr-bridge'));
+
+    const uiPatch = await runtime.dispatchFetch('http://anonymous.local/api/v1/config/namespaces/dcr-bridge', {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({
+        patch: {
+          enabled: true,
+          bridgeId,
+          dcrOrigin: 'https://dcr.example',
+          currentKid: kidV2,
+          currentSecret: secretV2,
+          encryptPayload: true,
+        },
+      }),
+    });
+    assert.equal(uiPatch.status, 200, await uiPatch.clone().text());
+
+    // Immediately reflected in /api/v1/integrations/dcr-bridge (with secret redacted) AND live on ingress!
+    const getFromUi = await runtime.dispatchFetch('http://anonymous.local/api/v1/integrations/dcr-bridge', {
+      method: 'GET',
+      headers: { authorization: `Bearer ${apiKey}` },
+    });
+    const getFromUiBody = (await getFromUi.json()) as { enabled: boolean; config: { currentKid: string; secretConfigured: boolean } };
+    assert.equal(getFromUiBody.enabled, true);
+    assert.equal(getFromUiBody.config.currentKid, kidV2);
+    assert.equal(getFromUiBody.config.secretConfigured, true);
+
+    const uiEnabledPing = await sendPush({
+      kid: kidV2,
+      secret: secretV2,
+      deliveryId: 'd-ui-enabled-ping',
+      payload: { bridgeId, eventType: 'bridge.ping', data: { from: 'native-settings' } },
+    });
+    assert.equal(uiEnabledPing.status, 202);
   } finally {
     await runtime.dispose();
   }

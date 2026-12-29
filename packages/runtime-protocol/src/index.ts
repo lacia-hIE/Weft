@@ -73,3 +73,13 @@ export {
   type DcrBridgeRunCallback,
   type DcrBridgeStoredConfig,
 } from './dcr-bridge.ts';
+
+export {
+  DCR_BRIDGE_NAMESPACE,
+  DCR_BRIDGE_PLUGIN_JSON_SCHEMA,
+  DcrBridgePluginConfigSchema,
+  pluginSectionFromStoredConfig,
+  storedConfigFromPluginSection,
+  validateDcrBridgePluginConfig,
+  type DcrBridgePluginSection,
+} from './dcr-bridge-schema.ts';
