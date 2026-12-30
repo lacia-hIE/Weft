@@ -10,6 +10,109 @@ import { nativeClient } from './helpers/native.ts';
 import type { AgentRevision } from '../packages/control-plane/src/contracts.ts';
 import { nativePluginModel, clientCode } from './helpers/native-plugin-model.ts';
 import { nativeHostExample, nativeClientExample } from '../packages/native-plugins/src/guide.ts';
+import { DurablePluginRegistry } from '../packages/native-plugins/src/registry.ts';
+
+test('dynamic Cordis plugins owned by a retired runtime session keep running, invoking fs, stopping, and undefining after DSH upgrade', {timeout: 120_000}, async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'weft-retired-plugins-'));
+  const provider = nativePluginModel();
+  const options = {
+    browser: true,
+    scriptPath: 'dist/environment-storage-worker.js',
+    bindings: {MODEL_BACKEND: 'deepseek', DEEPSEEK_API_KEY: 'native-plugin-fixture', DEEPSEEK_BASE_URL: 'https://model.test/anthropic'},
+    outbound: provider.outbound,
+  };
+  let runtime = createRuntime(directory, options);
+  const api = nativeClient(() => runtime);
+  const base = `/v1/tenants/${tenantId('alpha')}/environments/default`;
+  const sessionId = 'retired-plugin-owner';
+  const inventory = () => api.call<{pluginId: string; agentId: string; currentPackageId?: string; packages: {packageId: string}[]; activeRun?: {pluginRunId: string; packageId: string}; latestRun?: {status: string; packageId: string; approvalRequestId?: string}}[]>('dynamicCordisRunner/inventory', {});
+  try {
+    const original = await (await runtime.dispatchFetch(url('alpha', base+'/agents/standard'))).json() as AgentRevision;
+    assert.equal((await runtime.dispatchFetch(url('alpha', base+'/agents'), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({spec: {...original.spec, allowClientPlugins: true}, expectedRevision: original.revision})})).status, 200);
+    await api.call('session/create', {request: {sessionId}});
+    await api.call('session/prompt', {request: {sessionId, requestId: randomUUID(), mode: 'queue', content: [{type: 'text', text: 'Create the native counter plugin'}]}});
+    assert.equal((await runtime.dispatchFetch(url('alpha', base+`/sessions/${sessionId}/events`))).status, 200);
+    const [created] = await inventory();
+    assert.ok(created);
+    const pluginId = created.pluginId;
+    const packageId = created.packages[0]!.packageId;
+    const requestId = created.latestRun!.approvalRequestId!;
+    const initial = await api.call<{ok: boolean; pluginRunId: string}>('dynamicCordisRunner/runHostHalf', {agentId: sessionId, pluginId, packageId, mode: 'run', requestId, approveFutureVersions: false});
+    assert.equal(initial.ok, true);
+    assert.deepEqual(await api.call('dynamicCordisRunner/resolveRequestRun', {requestId, resolution: {ok: true, pluginRunId: initial.pluginRunId}}), {accepted: true});
+    assert.deepEqual(await api.call('dynamicCordisRunner/invoke', {pluginId, pluginRunId: initial.pluginRunId, method: 'increment', args: null}), {ok: true, value: {count: 1}});
+
+    // Simulate a DSH major upgrade retiring the owning session to 0.2.2-rc.4 and restarting workerd.
+    const retiredCommit = '3f321d32bfe382212a8ed8785c1d47a5a300aa23';
+    assert.equal((await runtime.dispatchFetch(url('alpha', '/_fixture/session-revision'), {
+      method: 'POST',
+      body: JSON.stringify({scope: {tenantId: tenantId('alpha'), environmentId: 'default', sessionId}, commit: retiredCommit}),
+    })).status, 200);
+    await runtime.dispose();
+    runtime = createRuntime(directory, options);
+
+    // Retired session stays read-only for Agent prompts.
+    const promptRejected = await api.raw('session/prompt', {request: {sessionId, requestId: randomUUID(), mode: 'queue', content: [{type: 'text', text: 'must stay read-only'}]}});
+    assert.equal(promptRejected.result.ok, false);
+
+    // Reconnect/recover flow succeeds on the retired session without hitting Agent runtime revision errors.
+    const attached = await api.call<{ok: boolean; pluginRunId: string; startedHere: boolean}>('dynamicCordisRunner/runHostHalf', {agentId: sessionId, pluginId, packageId, mode: 'run', requestId: null, approveFutureVersions: false});
+    assert.equal(attached.ok, true, JSON.stringify(attached));
+    assert.equal(attached.pluginRunId, initial.pluginRunId);
+    const code = await api.call<{code: string}>('dynamicCordisRunner/getClientCode', {agentId: sessionId, pluginId, pluginRunId: attached.pluginRunId});
+    assert.equal(code.code, clientCode);
+    const settled = await api.call<{ok: boolean}>('dynamicCordisRunner/settleUserRun', {agentId: sessionId, pluginId, resolution: {ok: true, pluginRunId: attached.pluginRunId}});
+    assert.equal(settled.ok, true);
+    assert.deepEqual(await api.call('dynamicCordisRunner/invoke', {pluginId, pluginRunId: attached.pluginRunId, method: 'increment', args: null}), {ok: true, value: {count: 1}});
+    const file = await runtime.dispatchFetch(url('alpha', base+'/workspaces/default/files?path=/workspace/plugin-counter.txt'));
+    assert.equal(file.status, 200);
+    assert.match(await file.text(), /count:1/);
+
+    // Panel stop, manual restart, and undefine all work cleanly on the retired session.
+    assert.deepEqual(await api.call('dynamicCordisRunner/stopFromPanel', {agentId: sessionId, pluginId}), {ok: true});
+    assert.equal((await inventory())[0]!.activeRun, undefined);
+    assert.equal((await inventory())[0]!.latestRun?.status, 'stopped');
+
+    const restarted = await api.call<{ok: boolean; pluginRunId: string}>('dynamicCordisRunner/runHostHalf', {agentId: sessionId, pluginId, packageId, mode: 'run', requestId: null, approveFutureVersions: false});
+    assert.equal(restarted.ok, true, JSON.stringify(restarted));
+    assert.equal((await api.call<{ok: boolean}>('dynamicCordisRunner/settleUserRun', {agentId: sessionId, pluginId, resolution: {ok: true, pluginRunId: restarted.pluginRunId}})).ok, true);
+    assert.deepEqual(await api.call('dynamicCordisRunner/invoke', {pluginId, pluginRunId: restarted.pluginRunId, method: 'increment', args: null}), {ok: true, value: {count: 1}});
+
+    assert.deepEqual(await api.call('dynamicCordisRunner/undefineFromPanel', {agentId: sessionId, pluginId}), {ok: true, wasRunning: true});
+    assert.deepEqual(await inventory(), []);
+  } finally {await runtime.dispose(); await rm(directory, {recursive: true, force: true});}
+});
+
+test('DurablePluginRegistry tolerates legacy persisted latestRun diagnostic shapes across upgrades', () => {
+  const persisted = JSON.stringify({
+    version: 1,
+    plugins: [{
+      inventory: {
+        pluginId: 'legacy-1',
+        agentId: 'sess-1',
+        currentPackageId: 'pkg-1',
+        activeRun: { pluginRunId: 'run-1', packageId: 'pkg-1' },
+        latestRun: { status: 'legacy-unknown-status', unexpectedField: true },
+      },
+      packages: [{ packageId: 'pkg-1', name: 'Legacy', purpose: 'Survive schema drift', clientCode: 'return { apply() {} }' }],
+      approved: ['pkg-1'],
+      future: false,
+    }],
+  });
+  const fakeStorage = {
+    sql: {
+      exec(query: string) {
+        return { toArray: () => query.startsWith('SELECT') ? [{ document: persisted }] : [] };
+      },
+    },
+  } as unknown as DurableObjectStorage;
+  const registry = new DurablePluginRegistry(fakeStorage, 'sess-1');
+  const plugin = registry.get('legacy-1' as never);
+  assert.ok(plugin);
+  assert.equal(plugin.currentPackageId, 'pkg-1');
+  assert.equal(plugin.latestRun, undefined);
+  assert.equal(plugin.packages.get('pkg-1' as never)?.name, 'Legacy');
+});
 
 test('model-authored native packages persist, require exact approval, run scoped facet handlers and survive workerd restart', {timeout: 90_000}, async () => {
   const directory = await mkdtemp(resolve(tmpdir(), 'weft-native-plugins-'));

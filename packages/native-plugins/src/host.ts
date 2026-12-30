@@ -19,6 +19,8 @@ interface Owner {
     };
     capability?: (pluginId: string, runId: string) => Fetcher;
     allowAuthoring: boolean;
+    standalone?: boolean;
+    agent?: Agent;
     sync(inventory: unknown, pending: {
         requestId: string;
         pluginId: string;
@@ -49,7 +51,7 @@ export class NativePlugins {
         const stop = runner.stop.bind(runner);
         platform.onFault((runId, error) => owner.state.waitUntil(host.enqueue(async () => {
             const plugin = registry.all().find(plugin => plugin.run?.pluginRunId === runId);
-            const agent = ctx.agents.get(owner.scope.sessionId as never);
+            const agent = ctx.get('agents')?.get(owner.scope.sessionId as never) ?? owner.agent;
             if (!plugin || !agent)
                 return;
             const packageId = plugin.run!.packageId;
@@ -101,10 +103,12 @@ export class NativePlugins {
             });
         const manifest = remote.methods['dynamicCordisRunner/syncInspectManifest'].input({ strict: true }).create().parse({ providers: await owner.manifest() });
         runner.syncInspectManifest(manifest.providers);
-        mountNativeInspectProviders(ctx);
-        await ctx.plugin(InspectTools);
-        if (owner.allowAuthoring)
-            mountNativePluginTools(ctx);
+        if (!owner.standalone) {
+            mountNativeInspectProviders(ctx);
+            await ctx.plugin(InspectTools);
+            if (owner.allowAuthoring)
+                mountNativePluginTools(ctx);
+        }
         return host;
     }
     private enqueue(operation: () => Promise<void>): Promise<void> {

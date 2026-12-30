@@ -89,6 +89,9 @@ import type {Installation, Artifact} from '../../../packages/package-install/src
 import {InstalledPackageRuntime} from '../../../packages/package-install/src/runtime.ts';
 import { z } from 'zod';
 import { Context } from '@deepseek-ai/cordis';
+import Timer from '@deepseek-ai/cordis-plugin-timer';
+import type { Agent } from '@deepseek-ai/dsh-agent';
+import { ComputerFileSystem } from '../../../packages/workspace/src/provider.ts';
 import { createUserMessage, boundContextSummary, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import type {} from '@deepseek-ai/dsh-cordis-host-runner';
 import { SessionId, SessionSeq, buildForkSeed, type Session, type SessionEvent } from '@deepseek-ai/dsh-session';
@@ -361,6 +364,9 @@ export class SessionDO extends DurableObject<Env> {
       const host=this.nativeHost ?? await pending?.catch(()=>undefined);
       if(host){for(const agent of host.ctx.agents.list())agent.cancel({kind:'user'},{keepInbox:true});await host.dispose();}
       this.nativeHost=undefined;this.nativeHostPromise=undefined;this.installedPackages=undefined;
+      const retiredPlugins=this.retiredPluginHost ?? await this.retiredPluginHostPromise?.catch(()=>undefined);
+      if(retiredPlugins)await retiredPlugins.dispose();
+      this.retiredPluginHost=undefined;this.retiredPluginHostPromise=undefined;
       const reader=await this.readerPromise?.catch(()=>undefined);
       if(reader){await reader.activeRuntime()?.ctx.fiber.dispose();await reader.ctx.fiber.dispose();}this.readerPromise=undefined;
       await this.lifecycle.drain();await this.ctx.storage.deleteAlarm();
@@ -419,6 +425,72 @@ export class SessionDO extends DurableObject<Env> {
   private installedPackages: InstalledPackageRuntime | undefined;
   private webhookSeed():WorkerWebhookSeed|undefined {const row=this.ctx.storage.sql.exec<{seed:string}>("SELECT seed FROM weft_webhook_bootstrap WHERE id=1").toArray()[0];return row?readWebhookSeed(JSON.parse(row.seed)):undefined;}
   private nativeHostPromise: Promise<NativeSessionHost> | undefined;
+  private retiredPluginHost: {ctx: Context; agent: Agent; dispose(): Promise<void>} | undefined;
+  private retiredPluginHostPromise: Promise<{ctx: Context; agent: Agent; dispose(): Promise<void>}> | undefined;
+  /**
+   * Standalone dynamic Cordis plugin host for Sessions whose Agent runtime has retired.
+   * Keeps previously authored plugins runnable, stoppable, and removable across DSH upgrades
+   * without booting or mutating the retired Session's read-only Agent log.
+   */
+  private getRetiredPluginHost(scope: SessionScope, workspaceId: string | null): Promise<{ctx: Context; agent: Agent; dispose(): Promise<void>}> {
+    if (this.retiredPluginHostPromise) return this.retiredPluginHostPromise;
+    const pending = this.exclusive(async () => {
+      const ctx = new Context();
+      const owner = controlScope(scope.tenantId, scope.environmentId);
+      const retiredAgent = {
+        id: SessionId(scope.sessionId),
+        steer: () => {},
+        inject: () => {},
+      } as unknown as Agent;
+      try {
+        await ctx.plugin(Timer);
+        if (workspaceId !== null) {
+          const workspace = {tenantId: scope.tenantId, workspaceId, ...(scope.environmentId ? {environmentId: scope.environmentId} : {})};
+          await ctx.plugin(ComputerFileSystem, {
+            scope: workspace,
+            transport: this.env.WORKSPACES.getByName(workspaceAddress(workspace)),
+            cwd: this.nativeCwd(scope.sessionId),
+          }).await();
+        }
+        ctx.provide('tools', {
+          register: () => () => {},
+          getAll: () => [],
+          get: () => undefined,
+        } as unknown as Context['tools']);
+        const plugins = await NativePlugins.mount(ctx, {
+          state: this.ctx, ...(this.env.LOADER ? {loader: this.env.LOADER} : {}), scope, allowAuthoring: false, standalone: true, agent: retiredAgent,
+          capability: (pluginId, runId) => {
+            const exports = this.ctx.exports as unknown as {PluginCapabilities(options: {props: {scope: SessionScope; pluginId: string; runId: string}}): Fetcher};
+            return exports.PluginCapabilities({props: {scope, pluginId, runId}});
+          },
+          sync: (inventory, pending) => controlFor(this.env, owner).nativeSyncPlugins(owner, scope.sessionId, inventory, pending),
+          event: (name, args) => controlFor(this.env, owner).nativePluginEvent(owner, scope.sessionId, name, args),
+          manifest: async () => (await (await controlFor(this.env, owner).nativePluginManifest(owner)).json() as {value: unknown}).value,
+        });
+        const host = {ctx, agent: retiredAgent, dispose: async () => { await ctx.fiber.dispose(); }};
+        this.retiredPluginHost = host;
+        try { await plugins.restore(retiredAgent); }
+        catch (error) { this.retiredPluginHost = undefined; await host.dispose(); throw error; }
+        return host;
+      } catch (error) {
+        await ctx.fiber.dispose().catch(() => {});
+        throw error;
+      }
+    });
+    this.retiredPluginHostPromise = pending;
+    void pending.catch(() => {if (this.retiredPluginHostPromise === pending) this.retiredPluginHostPromise = undefined;});
+    return pending;
+  }
+  private async getPluginHost(scope: SessionScope): Promise<{ctx: Context; agent: Agent}> {
+    if (this.nativeHost) return this.nativeHost;
+    if (this.retiredPluginHost) return this.retiredPluginHost;
+    this.recoverNativePreset(scope);
+    const stored = this.ctx.storage.sql.exec<{workspace_id: string | null; agent_document: string; presentation: number}>('SELECT workspace_id,agent_document,presentation FROM weft_session_config WHERE id=1').toArray()[0];
+    if (!stored || stored.presentation !== 1 || !stored.agent_document) throw new RemoteError('session/not-found', 'Native Session not found', {sessionId: SessionId(scope.sessionId)});
+    const profile = JSON.parse(stored.agent_document) as AgentRevision;
+    if (supportsAgentRuntime(profile.upstream)) return this.getNativeHost(scope);
+    return this.getRetiredPluginHost(scope, stored.workspace_id);
+  }
   private getNativeHost(scope: SessionScope): Promise<NativeSessionHost> {
     if (this.nativeHostPromise) return this.nativeHostPromise;
     const pending = this.exclusive(async () => {
@@ -1398,10 +1470,18 @@ export class SessionDO extends DurableObject<Env> {
 
   async nativePluginCall(input: SessionScope, endpoint: NativePluginEndpoint, raw: unknown): Promise<Response> {
     const scope = this.assertScope(input);
-    if (!readSessionSnapshot(this.ctx.storage, SessionId(scope.sessionId))) throw new RemoteError('session/not-found', 'Session not found', {sessionId: SessionId(scope.sessionId)});
-    if (!Object.hasOwn(nativePluginRemote.methods, endpoint)) throw new RemoteError('gateway/method-unavailable', 'Unknown plugin method', {endpoint});
-    const host = await this.getNativeHost(scope);
-    return nativePlugins(host.ctx)!.invoke(endpoint, raw, host.agent);
+    try {
+      if (!readSessionSnapshot(this.ctx.storage, SessionId(scope.sessionId))) throw new RemoteError('session/not-found', 'Session not found', {sessionId: SessionId(scope.sessionId)});
+      if (!Object.hasOwn(nativePluginRemote.methods, endpoint)) throw new RemoteError('gateway/method-unavailable', 'Unknown plugin method', {endpoint});
+      const host = await this.getPluginHost(scope);
+      const response = await nativePlugins(host.ctx)!.invoke(endpoint, raw, host.agent);
+      const {value} = await response.json() as {value: unknown};
+      return Response.json({ok: true, value});
+    } catch (error) {
+      const failure = remoteErrorOf(error);
+      if (!failure) throw error;
+      return Response.json({ok: false, error: failure});
+    }
   }
   async nativeStopPackage(input: SessionScope, name: string): Promise<void> {
     this.assertScope(input);
@@ -2159,7 +2239,8 @@ export class SessionDO extends DurableObject<Env> {
   async nativePluginManifest(input: SessionScope, providers: unknown): Promise<void> {
     this.assertScope(input);
     const args = nativePluginRemote.methods['dynamicCordisRunner/syncInspectManifest'].input({strict: true}).create().parse({providers});
-    if (this.nativeHost) nativePlugins(this.nativeHost.ctx)!.runner.syncInspectManifest(args.providers);
+    const ctx = this.nativeHost?.ctx ?? this.retiredPluginHost?.ctx;
+    if (ctx) nativePlugins(ctx)?.runner.syncInspectManifest(args.providers);
   }
   async nativePluginNetwork(input: SessionScope, pluginId: string, runId: string): Promise<void> {
     const scope = this.assertScope(input);
@@ -2171,7 +2252,7 @@ export class SessionDO extends DurableObject<Env> {
   }
   async nativePluginFs(input: SessionScope, pluginId: string, runId: string, method: string, args: unknown[]): Promise<unknown> {
     const scope = this.assertScope(input);
-    const host = this.nativeHost ?? await this.getNativeHost(scope);
+    const host = this.nativeHost ?? this.retiredPluginHost ?? await this.getPluginHost(scope);
     const installation = this.installedPackages?.permission(pluginId, runId);
     if (installation) {
       const owner = controlScope(scope.tenantId, scope.environmentId);

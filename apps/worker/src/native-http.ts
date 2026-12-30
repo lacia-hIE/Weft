@@ -480,7 +480,18 @@ export async function handleNativeRequest(request: Request, env: Env, principal:
           else throw new RemoteError('gateway/bad-request', 'Plugin is not in this environment', {});
         } else {
           const target = session(sessionId);
-          value = (await (await target.stub.nativePluginCall(target.scope, endpoint as NativePluginEndpoint, args)).json() as {value: unknown}).value;
+          const result = await (await target.stub.nativePluginCall(target.scope, endpoint as NativePluginEndpoint, args)).json() as {ok?: boolean; value?: unknown; error?: unknown};
+          if (result.ok === false) {
+            const failure = remoteErrorOf(result.error);
+            if (failure?.code === 'session/not-found' && (endpoint === 'dynamicCordisRunner/undefineFromPanel' || endpoint === 'dynamicCordisRunner/stopFromPanel')) {
+              await control.nativeSyncPlugins(owner, sessionId, [], []);
+              value = endpoint === 'dynamicCordisRunner/undefineFromPanel' ? {ok: true, wasRunning: false} : {ok: true};
+            } else {
+              throw failure ? new RemoteError(failure.code, failure.message, failure.details) : new RemoteError('gateway/internal', 'Invalid plugin response', {});
+            }
+          } else {
+            value = result.value;
+          }
         }
       }
       return Response.json({type: 'server-response', rpcId, result: {ok: true, value: method.result.create().parse(value)}}, {headers: {'cache-control': 'private, no-store'}});

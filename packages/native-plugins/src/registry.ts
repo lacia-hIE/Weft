@@ -8,6 +8,13 @@ import remote from '../../../.generated/official-remotes/packages/extensions/cor
 const packageSchema = z.object({ packageId: z.string(), name: z.string(), purpose: z.string(), hostCode: z.string().max(65536).optional(), clientCode: z.string().max(65536).optional() }).strict();
 const pendingSchema = z.object({ agentId: z.string(), pluginId: z.string(), packageId: z.string(), pluginRunId: z.string(), mode: z.enum(['run', 'update']), requiresApproval: z.boolean() }).strict();
 const documentSchema = z.object({ version: z.literal(1), plugins: z.array(z.object({ inventory: z.unknown(), packages: z.array(packageSchema).max(100), approved: z.array(z.string()).max(100), future: z.boolean(), pending: z.object({ id: z.string(), value: pendingSchema }).optional() })).max(64) }).strict();
+const legacyInventorySchema = z.object({
+    pluginId: z.string().min(1),
+    agentId: z.string().min(1),
+    currentPackageId: z.string().min(1).optional(),
+    nextPackageId: z.string().min(1).optional(),
+    activeRun: z.object({ pluginRunId: z.string().min(1), packageId: z.string().min(1) }).optional(),
+});
 /** Native registry semantics, with durable definitions and authorization. */
 export class DurablePluginRegistry extends DynamicCordisRegistry {
     private readonly restoreRuns = new Map<CordisDynamicPluginId, {
@@ -24,21 +31,49 @@ export class DurablePluginRegistry extends DynamicCordisRegistry {
         if (!row)
             return;
         const document = documentSchema.parse(JSON.parse(row.document));
+        const inventorySchema = remote.methods['dynamicCordisRunner/inventory'].result.create();
         for (const saved of document.plugins) {
-            const [inventory] = remote.methods['dynamicCordisRunner/inventory'].result.create().parse([saved.inventory]);
-            if (!inventory || inventory.agentId !== sessionId)
-                throw new Error('Native plugin owner mismatch');
+            let parsedInventory: ReturnType<typeof inventorySchema.parse>[number] | undefined;
+            try { parsedInventory = inventorySchema.parse([saved.inventory])[0]; }
+            catch { parsedInventory = undefined; }
+            const packageIds = new Set(saved.packages.map(pkg => pkg.packageId));
+            let pluginId: CordisDynamicPluginId;
+            let currentPackageId: CordisDynamicPackageId | undefined;
+            let nextPackageId: CordisDynamicPackageId | undefined;
+            let latestRun: DynamicCordisPlugin['latestRun'];
+            let activeRun: { pluginRunId: CordisDynamicPluginRunId; packageId: CordisDynamicPackageId } | undefined;
+            if (parsedInventory) {
+                if (parsedInventory.agentId !== sessionId)
+                    throw new Error('Native plugin owner mismatch');
+                pluginId = parsedInventory.pluginId;
+                currentPackageId = parsedInventory.currentPackageId;
+                nextPackageId = parsedInventory.nextPackageId;
+                latestRun = parsedInventory.latestRun;
+                activeRun = parsedInventory.activeRun;
+            } else {
+                // Keep definitions runnable/removable if a DSH upgrade evolves diagnostic fields like latestRun.
+                const legacy = legacyInventorySchema.parse(saved.inventory);
+                if (legacy.agentId !== sessionId)
+                    throw new Error('Native plugin owner mismatch');
+                pluginId = legacy.pluginId as CordisDynamicPluginId;
+                if (legacy.currentPackageId && packageIds.has(legacy.currentPackageId))
+                    currentPackageId = legacy.currentPackageId as CordisDynamicPackageId;
+                if (legacy.nextPackageId && packageIds.has(legacy.nextPackageId))
+                    nextPackageId = legacy.nextPackageId as CordisDynamicPackageId;
+                if (legacy.activeRun && packageIds.has(legacy.activeRun.packageId))
+                    activeRun = { pluginRunId: legacy.activeRun.pluginRunId as CordisDynamicPluginRunId, packageId: legacy.activeRun.packageId as CordisDynamicPackageId };
+            }
             const plugin: DynamicCordisPlugin = {
-                pluginId: inventory.pluginId, sessionId: SessionId(sessionId),
+                pluginId, sessionId: SessionId(sessionId),
                 packages: new Map(saved.packages.map(pkg => [pkg.packageId as CordisDynamicPackageId, { packageId: pkg.packageId as CordisDynamicPackageId, name: pkg.name, purpose: pkg.purpose, ...(pkg.hostCode === undefined ? {} : { hostCode: pkg.hostCode }), ...(pkg.clientCode === undefined ? {} : { clientCode: pkg.clientCode }) }])),
                 approvedClientPackages: new Set(saved.approved as CordisDynamicPackageId[]), clientVersionUpdatesApproved: saved.future,
-                ...(inventory.currentPackageId === undefined ? {} : { currentPackageId: inventory.currentPackageId }),
-                ...(inventory.nextPackageId === undefined ? {} : { nextPackageId: inventory.nextPackageId }),
-                ...(inventory.latestRun === undefined ? {} : { latestRun: inventory.latestRun }),
+                ...(currentPackageId === undefined ? {} : { currentPackageId }),
+                ...(nextPackageId === undefined ? {} : { nextPackageId }),
+                ...(latestRun === undefined ? {} : { latestRun }),
             };
             this.add(plugin);
-            if (inventory.activeRun)
-                this.restoreRuns.set(plugin.pluginId, inventory.activeRun);
+            if (activeRun)
+                this.restoreRuns.set(plugin.pluginId, activeRun);
             if (saved.pending) {
                 if (saved.pending.value.agentId !== sessionId || saved.pending.value.pluginId !== plugin.pluginId)
                     throw new Error('Native approval owner mismatch');

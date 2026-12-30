@@ -34,10 +34,29 @@ export class NativePluginCatalog {
         await this.storage.sync();
     }
     inventory() {
+        const schema = remote.methods['dynamicCordisRunner/inventory'].result.create();
+        const parseOne = (candidate: unknown) => {
+            try { return schema.parse([candidate])[0]; }
+            catch { return undefined; }
+        };
         const rows = this.storage.sql.exec<{
             inventory: string;
         }>('SELECT inventory FROM weft_native_plugin_catalog ORDER BY rowid').toArray();
-        return remote.methods['dynamicCordisRunner/inventory'].result.create().parse(rows.map(row => JSON.parse(row.inventory)));
+        const result: ReturnType<typeof schema.parse> = [];
+        for (const row of rows) {
+            const raw = JSON.parse(row.inventory) as Record<string, unknown>;
+            const strict = parseOne(raw);
+            if (strict) {
+                result.push(strict);
+                continue;
+            }
+            if (raw && typeof raw === 'object' && 'latestRun' in raw) {
+                const { latestRun: _ignored, ...withoutDiagnostics } = raw;
+                const relaxed = parseOne(withoutDiagnostics);
+                if (relaxed) result.push(relaxed);
+            }
+        }
+        return result;
     }
     owner(kind: 'plugin' | 'approval' | 'inspect', resourceId: string): string | undefined {
         const rows = kind === 'plugin'
