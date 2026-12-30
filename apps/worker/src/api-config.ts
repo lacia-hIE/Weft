@@ -12,7 +12,6 @@ import {
 } from '../../../packages/control-plane/src/native-settings.ts';
 import { MCP_NAMESPACE } from '../../../packages/native-mcp/src/index.ts';
 import { GIT_NAMESPACE, GIT_PLUGIN_JSON_SCHEMA, validateGitConfig } from '../../../packages/native-git/src/index.ts';
-import { DCR_BRIDGE_NAMESPACE, DCR_BRIDGE_PLUGIN_JSON_SCHEMA } from '../../../packages/runtime-protocol/src/dcr-bridge-schema.ts';
 import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol';
 import {
   hasScope,
@@ -114,12 +113,6 @@ const BUILTIN_CONFIG_SCHEMAS: Record<string, {
     title: 'Git Permissions',
     description: 'Scoped HTTPS Git authorization rules with host-side write-only credentials.',
     schema: GIT_PLUGIN_JSON_SCHEMA as unknown as Record<string, unknown>,
-  },
-  [DCR_BRIDGE_NAMESPACE]: {
-    namespace: DCR_BRIDGE_NAMESPACE,
-    title: 'DCR External Bridge',
-    description: 'Per-environment opt-in encrypted async Bridge for Dynamic Context Runtime (DCR v0.7).',
-    schema: DCR_BRIDGE_PLUGIN_JSON_SCHEMA as unknown as Record<string, unknown>,
   },
   [WORKSPACE_RUNTIME_NAMESPACE]: {
     namespace: WORKSPACE_RUNTIME_NAMESPACE,

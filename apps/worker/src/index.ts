@@ -14,11 +14,9 @@ import { handleApiKeysConsoleRequest } from './api-keys-http.ts';
 import { handlePublicApiRequest } from './api-v1.ts';
 import {
   AgUiRunEncoder,
-  DcrBridgeOutbox,
   DurableCallbackOutbox,
   InterruptRegistry,
   WeftRuntimeEventBridge,
-  deliverDcrBridgeEvent,
   runtimeEngineConfigSchema,
   sessionVisibilitySchema,
   summarizeTurnEvents,
@@ -26,7 +24,6 @@ import {
   translateSessionEvent,
   type AcpEngineConfig,
   type AgUiEvent,
-  type DcrBridgeRunCallback,
   type InterruptResolutionInput,
   type PendingInterrupt,
   type RuntimeEngineConfig,
@@ -1723,7 +1720,6 @@ export class SessionDO extends DurableObject<Env> {
         },
     callbackUrl?: string,
     persistAcpTerminal = false,
-    dcrBridge?: DcrBridgeRunCallback,
   ): Promise<{ terminalEvent: RuntimeEvent; updated?: RuntimeRunRecord }> {
     const owner = controlScope(scope.tenantId, scope.environmentId);
     const environment = controlFor(this.env, owner);
@@ -1813,56 +1809,6 @@ export class SessionDO extends DurableObject<Env> {
       }
     }
 
-    if (dcrBridge) {
-      try {
-        let eventType: string;
-        let data: Record<string, unknown>;
-        if (terminalEvent.type === 'run.completed') {
-          eventType = 'invocation.completed';
-          data = {
-            invocationId: dcrBridge.invocationId,
-            sessionId: scope.sessionId,
-            runId,
-            result: {
-              text: terminalEvent.outputText ?? '',
-              model: terminalEvent.model,
-              stopReason: terminalEvent.stopReason,
-              ...(terminalEvent.usage ? { usage: terminalEvent.usage } : {}),
-              sessionId: scope.sessionId,
-              runId,
-            },
-          };
-        } else {
-          eventType = 'invocation.failed';
-          data = {
-            invocationId: dcrBridge.invocationId,
-            sessionId: scope.sessionId,
-            runId,
-            error: terminalEvent.type === 'run.failed'
-              ? { code: terminalEvent.code, message: terminalEvent.message }
-              : { code: 'RUN_CANCELLED', message: 'Run cancelled' },
-          };
-        }
-        const dcrOutbox = new DcrBridgeOutbox(this.ctx.storage);
-        dcrOutbox.enqueue({
-          deliveryId: `dcr_term_${runId}`,
-          callback: dcrBridge,
-          eventType,
-          data,
-        });
-        await this.ctx.storage.sync();
-        const nextDue = await dcrOutbox.drainDue();
-        if (nextDue !== undefined) {
-          const currentAlarm = await this.ctx.storage.getAlarm();
-          if (currentAlarm === null || nextDue < currentAlarm) {
-            await this.ctx.storage.setAlarm(nextDue);
-          }
-        }
-      } catch (error) {
-        console.warn('weft.dcr_bridge.callback.enqueue.failed', error);
-      }
-    }
-
     return { terminalEvent, ...(updated ? { updated } : {}) };
   }
 
@@ -1922,74 +1868,9 @@ export class SessionDO extends DurableObject<Env> {
     agent?: AgentBinding;
     model?: RunModelOverride;
     callbackUrl?: string;
-    dcrBridge?: DcrBridgeRunCallback;
   }): Promise<void> {
     const scope = this.assertScope(input.scope);
     while (this.nativeAdoption) await this.nativeAdoption.catch(() => undefined);
-    const dcrBridge = input.dcrBridge;
-    let progressSeq = 0;
-    let lastProgressSentAt = 0;
-    let bufferedText = '';
-    const emitDcrProgress = (stage: string, extra?: Record<string, unknown>, force = false) => {
-      if (!dcrBridge) return;
-      const now = Date.now();
-      if (!force && now - lastProgressSentAt < dcrBridge.progressIntervalMs) return;
-      lastProgressSentAt = now;
-      progressSeq += 1;
-      const seq = progressSeq;
-      this.ctx.waitUntil(
-        deliverDcrBridgeEvent({
-          callbackUrl: dcrBridge.callbackUrl,
-          bridgeId: dcrBridge.bridgeId,
-          kid: dcrBridge.kid,
-          secret: dcrBridge.secret,
-          encryptPayload: dcrBridge.encryptPayload,
-          deliveryId: `dcr_prog_${input.runId}_${seq}`,
-          correlationId: dcrBridge.correlationId,
-          eventType: 'invocation.progress',
-          data: {
-            invocationId: dcrBridge.invocationId,
-            seq,
-            progress: {
-              stage,
-              sessionId: scope.sessionId,
-              runId: input.runId,
-              ...(bufferedText ? { text: bufferedText.slice(-4000) } : {}),
-              ...(extra ?? {}),
-            },
-          },
-        }).then(() => {}).catch(() => {}),
-      );
-    };
-    const onDcrFrame: NonNullable<RuntimeOptions['onFrame']> | undefined = dcrBridge
-      ? (frame, agent) => {
-          if (agent.id !== scope.sessionId) return;
-          const translated = translateAssistantFrame(frame, input.runId);
-          if (translated?.type === 'message.delta' && translated.channel === 'text') {
-            bufferedText += translated.delta;
-            emitDcrProgress('streaming');
-          }
-        }
-      : undefined;
-    if (dcrBridge) {
-      this.ctx.waitUntil(
-        deliverDcrBridgeEvent({
-          callbackUrl: dcrBridge.callbackUrl,
-          bridgeId: dcrBridge.bridgeId,
-          kid: dcrBridge.kid,
-          secret: dcrBridge.secret,
-          encryptPayload: dcrBridge.encryptPayload,
-          deliveryId: `dcr_acc_${input.runId}`,
-          correlationId: dcrBridge.correlationId,
-          eventType: 'invocation.accepted',
-          data: {
-            invocationId: dcrBridge.invocationId,
-            sessionId: scope.sessionId,
-            runId: input.runId,
-          },
-        }).then(() => {}).catch(() => {}),
-      );
-    }
     const notifyInterruptCallback = (interrupt: PendingInterrupt) => {
       if (!input.callbackUrl) return;
       const owner = controlScope(scope.tenantId, scope.environmentId);
@@ -2023,10 +1904,10 @@ export class SessionDO extends DurableObject<Env> {
           scope,
           input.text,
           input.runId,
-          { onInterruptRaised: notifyInterruptCallback, ...(onDcrFrame ? { onFrame: onDcrFrame } : {}) },
+          {onInterruptRaised: notifyInterruptCallback},
           input.model,
           input.workspaceId,
-        ).then(result => this.finalizeRuntimeRun(scope, input.runId, result, input.callbackUrl, false, dcrBridge))
+        ).then(result => this.finalizeRuntimeRun(scope, input.runId, result, input.callbackUrl))
       : input.engine?.type === 'acp'
         ? this.executeAcpRun(
             scope,
@@ -2037,7 +1918,7 @@ export class SessionDO extends DurableObject<Env> {
             input.engine,
             { onInterruptRaised: notifyInterruptCallback },
             input.cwd,
-          ).then(result => this.finalizeRuntimeRun(scope, input.runId, result, input.callbackUrl, true, dcrBridge))
+          ).then(result => this.finalizeRuntimeRun(scope, input.runId, result, input.callbackUrl, true))
         : this.execute(
             scope,
             input.text,
@@ -2046,7 +1927,6 @@ export class SessionDO extends DurableObject<Env> {
             input.workspaceId,
             input.agent,
             {
-              ...(onDcrFrame ? { onFrame: onDcrFrame } : {}),
               mountBridge: ctx => {
                 void ctx.plugin(WeftRuntimeEventBridge, {
                   runId: input.runId,
@@ -2058,7 +1938,7 @@ export class SessionDO extends DurableObject<Env> {
             true,
             input.model,
             input.cwd,
-          ).then(result => this.finalizeRuntimeRun(scope, input.runId, result, input.callbackUrl, false, dcrBridge));
+          ).then(result => this.finalizeRuntimeRun(scope, input.runId, result, input.callbackUrl));
     this.ctx.waitUntil(operation);
   }
 
@@ -2088,8 +1968,6 @@ export class SessionDO extends DurableObject<Env> {
     return this.lifecycle.run(async()=>{
       const outbox = new DurableCallbackOutbox(this.ctx.storage);
       const nextOutbox = await outbox.drainDue();
-      const dcrOutbox = new DcrBridgeOutbox(this.ctx.storage);
-      const nextDcrOutbox = await dcrOutbox.drainDue();
       const row = this.ctx.storage.sql.exec<{name: string}>("SELECT name FROM sqlite_master WHERE type='table' AND name='weft_alarm_scope'").toArray().length
         ? this.ctx.storage.sql.exec<{scope: string}>('SELECT scope FROM weft_alarm_scope WHERE id=1').toArray()[0] : undefined;
       if (row) {
@@ -2098,13 +1976,10 @@ export class SessionDO extends DurableObject<Env> {
         const host = await this.getNativeHost(scope);
         await drainDueReminders(host.ctx);
       }
-      const nextDue = nextOutbox !== undefined && nextDcrOutbox !== undefined
-        ? Math.min(nextOutbox, nextDcrOutbox)
-        : (nextOutbox ?? nextDcrOutbox);
-      if (nextDue !== undefined) {
+      if (nextOutbox !== undefined) {
         const currentAlarm = await this.ctx.storage.getAlarm();
-        if (currentAlarm === null || nextDue < currentAlarm) {
-          await this.ctx.storage.setAlarm(nextDue);
+        if (currentAlarm === null || nextOutbox < currentAlarm) {
+          await this.ctx.storage.setAlarm(nextOutbox);
         }
       }
     });
