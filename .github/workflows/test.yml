@@ -1,6 +1,6 @@
 # Unit and browser suites, sharded across runners. Live model suites skip
 # without credentials. One job builds; the shards download its outputs (the
-# workers in dist/ and the top-level .generated files the tests read) instead
+# workers in dist/ and generated test inputs and remote clients) instead
 # of each building again, and unit shards restore the cached upstream checkout.
 name: Test
 permissions:
@@ -119,7 +119,8 @@ jobs:
       - name: Mail protocol and durable gateway smoke checks
         run: npx tsx --test --test-concurrency=1 --test-timeout=300000 tests/im-email.test.ts tests/mail-gateway.test.ts
       - name: Pack test inputs
-        run: tar -czf build.tgz dist apps/plugin-builder/patch.mjs $(find .generated -maxdepth 1 -type f)
+        # Unit tests also import generated remote clients directly from the source tree.
+        run: tar -czf build.tgz dist apps/plugin-builder/patch.mjs .generated/official-remotes $(find .generated -maxdepth 1 -type f)
       - uses: actions/upload-artifact@v4
         with:
           name: build
