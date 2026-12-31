@@ -192,6 +192,7 @@ Project releases require complete CI for the exact commit on `main`. GitHub sour
 
 ## Documentation and license
 
+- Open `/docs` on your Weft deployment for HTTP API, TypeScript SDK and client examples. [AG-UI integration](docs/architecture/standard-ag-ui.md)
 - [Deployment](docs/deployment.md) and [local Host connection](docs/deployment/local-host.md)
 - [Runtime Platform Phase 1 RFC](docs/architecture/runtime-platform-phase1.md) (`/api/v1/*` Sandbox & Headless Run APIs and `@weft/sdk`)
 - [Environments](docs/architecture/agent-environments.md) and [environment copying](docs/architecture/environment-copy.md)

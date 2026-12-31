@@ -315,6 +315,7 @@ export function ApiKeysPanel({
           <p>统一管理程序化访问密钥（<code>weft_sk_*</code>）。选择「全部环境 (<code>*</code>)」可通过 API 创建与编排环境，或限定单个环境实现最小权限隔离。</p>
         </div>
         <div className="home-intro-actions">
+          <a className="home-docs-link" href="/docs#auth">鉴权指南</a>
           <Button variant="primary" icon={<IconPlusOutlineRegular size={16} />} onClick={openCreate}>
             创建 API Key
           </Button>

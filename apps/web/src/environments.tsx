@@ -9,16 +9,6 @@ import {LocalHostDialog} from "./local-host-dialog.tsx";
 import {ApiKeysDialog} from "./api-keys-dialog.tsx";
 import {ApiKeysPanel} from "./api-keys-panel.tsx";
 
-/** The catalogue follows the official system palette outside any environment. */
-function useSystemTheme(): void {
-  useEffect(() => {
-    const media = matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => document.body.toggleAttribute("data-ds-dark-theme", media.matches);
-    apply();
-    media.addEventListener("change", apply);
-    return () => media.removeEventListener("change", apply);
-  }, []);
-}
 const updated = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium" });
 const INITIAL_CONFIGURATION = `# 未列出的条目沿用原版默认值。
 - id: workspace-runtime
@@ -67,7 +57,6 @@ function useIconSprite(): void {
 }
 
 export function Environments({user}: {user: {id: string; email: string}}): ReactNode {
-  useSystemTheme();
   useIconSprite();
   const [environments, setEnvironments] = useState<EnvironmentRecord[]>();
   const [name, setName] = useState("");
@@ -77,7 +66,9 @@ export function Environments({user}: {user: {id: string; email: string}}): React
   const [creating, setCreating] = useState(false);
   const [localDialog,setLocalDialog]=useState<EnvironmentRecord|null|undefined>();
   const [apiKeysEnv,setApiKeysEnv]=useState<EnvironmentRecord>();
-  const [activeTab,setActiveTab]=useState<'environments'|'api-keys'>('environments');
+  const [activeTab,setActiveTab]=useState<'environments'|'api-keys'>(
+    location.hash === '#api-keys' ? 'api-keys' : 'environments',
+  );
   const [apiKeysFilter,setApiKeysFilter]=useState<string>('all');
   const [envSearch,setEnvSearch]=useState('');
   const [envFilter,setEnvFilter]=useState<'all'|'ready'|'paused'|'local'>('all');
@@ -206,6 +197,7 @@ export function Environments({user}: {user: {id: string; email: string}}): React
               <span>API Keys</span>
             </button>
           </nav>
+          <a className="home-docs-link" href="/docs">开发文档</a>
         </div>
         <div className="home-account">
           <span className="home-avatar" aria-hidden><IconUserOutlineRegular size={18} /></span>
@@ -221,6 +213,13 @@ export function Environments({user}: {user: {id: string; email: string}}): React
           <div><h1>我的环境</h1><p>每个环境独立保存预设、插件、模型配置、会话与工作区。</p></div>
           <div className="home-intro-actions"><Button variant="outline" onClick={()=>setLocalDialog(null)}>连接本地 DSH</Button><Button variant="primary" icon={<IconPlusOutlineRegular size={16} />} onClick={() => setCreating(true)}>创建环境</Button></div>
         </section>
+        <nav className="home-integrations" aria-label="接入指南">
+          <IconCodeOutlineRegular size={18} />
+          <span>接入 Weft</span>
+          <a href="/docs#api">HTTP API</a>
+          <a href="/docs#sdk">TypeScript SDK</a>
+          <a href="/docs#ag-ui">AG-UI 客户端</a>
+        </nav>
         {environments && environments.length > 0 && (
           <div className="home-toolbar">
             <div className="home-toolbar-search">

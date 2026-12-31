@@ -251,6 +251,7 @@ Weft 使用 `vX.Y.Z` Tag；本地连接插件独立使用 `dsh-local-host-vX.Y.Z
 
 ## 更多文档
 
+- 在 Weft 首页打开「开发文档」或访问 `/docs`，查看 HTTP API、TypeScript SDK 和第三方客户端示例。详见 [AG-UI 接入指南](docs/architecture/standard-ag-ui.md)
 - [部署指南](docs/deployment.md)
 - [多环境与官方 UI](docs/architecture/agent-environments.md)
 - [真实进程与 PTY](docs/architecture/workspace-processes.md)
